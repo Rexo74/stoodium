@@ -1,0 +1,70 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --bg-canvas: #F6F5F0;
+  --bg-surface: #FFFFFF;
+  --bg-elevated: #ECEAE2;
+  --border-hairline: #DCDAD2;
+  --text-primary: #141518;
+  --text-muted: #5A606D;
+  --accent-primary: #2563EB;
+  --accent-primary-hover: #1D4ED8;
+  --accent-pass: #16A34A;
+  --accent-warn: #D97706;
+  --accent-fail: #DC2626;
+}
+
+.dark {
+  --bg-canvas: #0C0D10;
+  --bg-surface: #14161B;
+  --bg-elevated: #1B1E26;
+  --border-hairline: #242832;
+  --text-primary: #F2F4F7;
+  --text-muted: #8E96A4;
+  --accent-primary: #2563EB;
+  --accent-primary-hover: #3B82F6;
+  --accent-pass: #16A34A;
+  --accent-warn: #F59E0B;
+  --accent-fail: #EF4444;
+}
+
+@layer base {
+  html {
+    font-family: "IBM Plex Sans", -apple-system, BlinkMacSystemFont, sans-serif;
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
+    -webkit-font-smoothing: antialiased;
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, sans-serif;
+    letter-spacing: -0.01em;
+  }
+
+  code, pre, .font-mono {
+    font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+@media print {
+  body {
+    background: #FFFFFF !important;
+    color: #141518 !important;
+  }
+  .no-print {
+    display: none !important;
+  }
+  .print-only-sheet {
+    position: static !important;
+    width: 100% !important;
+    max-width: none !important;
+    border: none !important;
+    padding: 0 !important;
+    margin: 0 !important;
+  }
+}

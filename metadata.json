@@ -1,0 +1,8 @@
+{
+  "name": "StepGrid",
+  "description": "Adaptive syllabus-anchored study workspace turning kisi-kisi and raw notes into bite-sized study steps.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
