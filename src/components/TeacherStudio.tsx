@@ -16,6 +16,7 @@ import { getTranslations } from '../i18n/translations';
 import { generateTeacherMaterial, StatusCallback } from '../utils/apiClient';
 import { encodeTeacherAssignmentCode } from '../utils/studyLogic';
 import { loadTeacherPacks, saveTeacherPacks } from '../utils/storage';
+import { getAllQuickTopicsForTeacher } from '../data/subjectPresets';
 import { RichText } from './RichText';
 
 interface TeacherStudioProps {
@@ -152,6 +153,29 @@ export const TeacherStudio: React.FC<TeacherStudioProps> = ({
             onSubmit={handleGenerate}
             className="border border-[var(--border-hairline)] bg-[var(--bg-surface)] rounded-[2px] p-4 sm:p-5 space-y-4"
           >
+            <div className="space-y-2 pb-3 border-b border-[var(--border-hairline)]">
+              <div className="font-mono text-[11px] font-semibold text-[var(--text-muted)]">
+                {t.teacher.quickPresetsLabel}
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {getAllQuickTopicsForTeacher(language).map((item) => (
+                  <button
+                    key={item.label}
+                    type="button"
+                    onClick={() => {
+                      setSubject(item.subject);
+                      setGradeLevel(item.gradeLevel);
+                      setTopic(item.topic);
+                      setError(null);
+                    }}
+                    className="px-2.5 py-1.5 text-[11px] font-medium border border-[var(--border-hairline)] bg-[var(--bg-canvas)] hover:border-[var(--accent-primary)] text-[var(--text-primary)] rounded-[2px] transition-colors cursor-pointer text-left"
+                  >
+                    {item.subject}: {item.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
             <div className="space-y-1.5">
               <label
                 htmlFor="teacher-subject"

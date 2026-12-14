@@ -13,6 +13,7 @@ import {
   decodeTeacherAssignmentCode,
   getStepQuizQuestions,
 } from './studyLogic';
+import { getPresetsForSubject, normalizeSubjectKey } from '../data/subjectPresets';
 import { Deck, StepOutcome } from '../types/study';
 
 const mockDeck: Deck = {
@@ -198,3 +199,18 @@ test('getStepQuizQuestions falls back to check when quiz array is absent', () =>
   assert.equal(qs[0].question, 'What forms the bilayer?');
 });
 
+test('subject presets resolve Matematika, History, IPA, IPS across EN/ID/ZH', () => {
+  assert.equal(normalizeSubjectKey('Matematika'), 'Matematika');
+  assert.equal(normalizeSubjectKey('数学'), 'Matematika');
+  assert.equal(normalizeSubjectKey('History'), 'History');
+  assert.equal(normalizeSubjectKey('Sejarah'), 'History');
+  assert.equal(normalizeSubjectKey('历史'), 'History');
+
+  for (const lang of ['en', 'id', 'zh'] as const) {
+    assert.equal(getPresetsForSubject('Matematika', lang).length >= 3, true);
+    assert.equal(getPresetsForSubject('History', lang).length >= 2, true);
+    assert.equal(getPresetsForSubject('Sejarah', lang).length >= 2, true);
+    assert.equal(getPresetsForSubject('IPA', lang).length >= 2, true);
+    assert.equal(getPresetsForSubject('IPS', lang).length >= 1, true);
+  }
+});

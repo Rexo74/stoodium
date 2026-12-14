@@ -93,6 +93,7 @@ export const Screen1LearningStyle: React.FC<Screen1LearningStyleProps> = ({
             <h1 className="font-display text-3xl sm:text-5xl font-bold text-[var(--text-primary)] [text-wrap:balance]">
               {t.screen1.title}
             </h1>
+            <p className="text-xs text-[var(--text-muted)] pt-0.5">{t.screen1.motivationLine}</p>
           </div>
 
           <form onSubmit={handleSubmit} className="space-y-5">

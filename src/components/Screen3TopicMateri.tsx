@@ -14,6 +14,7 @@ import { cleanRawNotes, decodeTeacherAssignmentCode } from '../utils/studyLogic'
 import { extractMediaText, StatusCallback } from '../utils/apiClient';
 import { AppLanguage, SubjectCategory } from '../types/study';
 import { getTranslations } from '../i18n/translations';
+import { getPresetsForSubject, SubjectPreset } from '../data/subjectPresets';
 
 interface Screen3TopicMateriProps {
   language: AppLanguage;
@@ -255,10 +256,20 @@ export const Screen3TopicMateri: React.FC<Screen3TopicMateriProps> = ({
     onGenerate();
   };
 
+  const presets = getPresetsForSubject(subjectCategory, language);
+
+  const handleApplyPreset = (preset: SubjectPreset) => {
+    setLocalError(null);
+    onChangeSubtopic(preset.subtopic);
+    onChangeKisiKisi(preset.kisiKisi);
+    onChangeMateri(preset.materi);
+  };
+
   const combinedError = errorMessage || localError;
 
   const subtopicExample =
-    subjectCategory === 'IPA'
+    presets[0]?.subtopic ||
+    (subjectCategory === 'IPA'
       ? 'Biologi: Sel & Virus'
       : subjectCategory === 'IPS'
         ? 'Microeconomics: Supply & Demand'
@@ -268,7 +279,7 @@ export const Screen3TopicMateri: React.FC<Screen3TopicMateriProps> = ({
             ? 'Python Loops & Functions'
             : subjectCategory === 'Bahasa'
               ? 'Teks Argumentasi & Kalimat Efektif'
-              : `${subjectCategory}: Core Concepts`;
+              : `${subjectCategory}: Core Concepts`);
 
   return (
     <main className="min-h-[calc(100vh-5.5rem)] px-4 sm:px-8 py-8 max-w-4xl mx-auto">
@@ -295,6 +306,54 @@ export const Screen3TopicMateri: React.FC<Screen3TopicMateriProps> = ({
           </h1>
           <p className="text-xs text-[var(--text-muted)]">{t.screen3.subtitle}</p>
         </div>
+
+        {/* Pre-Made Subject Prompts */}
+        {presets.length > 0 && (
+          <section
+            aria-label={t.screen3.presetsTitle(subjectCategory)}
+            className="border border-[var(--border-hairline)] bg-[var(--bg-surface)] rounded-[2px] p-4 space-y-3"
+          >
+            <div className="space-y-0.5">
+              <div className="font-display text-xs sm:text-sm font-semibold text-[var(--text-primary)] flex items-center gap-1.5">
+                <Sparkles className="w-3.5 h-3.5 text-[var(--accent-primary)] shrink-0" aria-hidden="true" />
+                <span>{t.screen3.presetsTitle(subjectCategory)}</span>
+              </div>
+              <p className="text-xs text-[var(--text-muted)]">{t.screen3.presetsDesc}</p>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              {presets.map((preset) => {
+                const isSelected = subtopic.trim() === preset.subtopic.trim();
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    onClick={() => handleApplyPreset(preset)}
+                    className={`text-left p-3 border rounded-[2px] transition-colors cursor-pointer space-y-1 ${
+                      isSelected
+                        ? 'bg-[var(--bg-elevated)] border-[var(--accent-primary)]'
+                        : 'bg-[var(--bg-canvas)] border-[var(--border-hairline)] hover:border-[var(--accent-primary)]'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-display text-xs sm:text-sm font-semibold text-[var(--text-primary)]">
+                        {preset.label}
+                      </span>
+                      {isSelected && (
+                        <span className="font-mono text-[10px] font-semibold text-[var(--accent-primary)] shrink-0">
+                          {t.screen3.presetApplied}
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-[11px] text-[var(--text-muted)] line-clamp-2 leading-snug">
+                      {preset.subtopic}
+                    </p>
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+        )}
 
         {/* Teacher Assignment Code / Text Import Box */}
         <section className="border border-[var(--border-hairline)] bg-[var(--bg-surface)] rounded-[2px]">

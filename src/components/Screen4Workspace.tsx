@@ -103,9 +103,10 @@ export const Screen4Workspace: React.FC<Screen4WorkspaceProps> = ({
     const existing = loadChatThreads();
     return existing[0]?.id ?? null;
   });
-  const [chatHistoryOpen, setChatHistoryOpen] = useState(false);
+  const [chatHistoryOpen, setChatHistoryOpen] = useState(true);
   const [renamingThreadId, setRenamingThreadId] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState('');
+  const [dismissedMotivationKey, setDismissedMotivationKey] = useState<string | null>(null);
 
   // Mobile drawers
   const [mobileHistoryOpen, setMobileHistoryOpen] = useState(false);
@@ -213,23 +214,44 @@ export const Screen4Workspace: React.FC<Screen4WorkspaceProps> = ({
     ? activeThread.messages
     : session.tutorHistory[currentStep.id] ?? [];
 
-  // Periodic motivational micro-message selection
-  const motivationalBanner = (() => {
-    if (workspaceMode !== 'quiz') return null;
+  // Periodic motivational micro-message selection (for both Study Steps & 5-Question Quiz)
+  const motivationState = (() => {
+    if (workspaceMode === 'study') {
+      const shouldShowOnStudy =
+        globalStepNum === 1 || globalStepNum % 2 === 1 || completedStepIds.length > 0;
+      if (!shouldShowOnStudy) return null;
+      const pool = t.motivational.studyStep;
+      const message = pool[(globalStepNum + completedStepIds.length - 1) % pool.length];
+      return { key: `study-${currentStep.id}`, message };
+    }
     if (isStepPassed && activeQResult.isCorrect) {
       const pool = t.motivational.stepCompleted;
-      return pool[(globalStepNum - 1) % pool.length];
+      return {
+        key: `quiz-done-${currentStep.id}-${currentQIndex}`,
+        message: pool[(globalStepNum - 1) % pool.length],
+      };
     }
     if (activeQResult.isCorrect && activeQResult.hadWrongAttempt) {
       const pool = t.motivational.recoveredFromWrong;
-      return pool[currentQIndex % pool.length];
+      return {
+        key: `quiz-rec-${currentStep.id}-${currentQIndex}`,
+        message: pool[currentQIndex % pool.length],
+      };
     }
     if (currentQIndex === 2 && totalQuestions >= 5) {
       const pool = t.motivational.quizHalfway;
-      return pool[(globalStepNum + currentQIndex) % pool.length];
+      return {
+        key: `quiz-half-${currentStep.id}`,
+        message: pool[(globalStepNum + currentQIndex) % pool.length],
+      };
     }
     return null;
   })();
+
+  const visibleMotivation =
+    motivationState && motivationState.key !== dismissedMotivationKey
+      ? motivationState
+      : null;
 
   const persistThreads = (updater: (prev: ChatThread[]) => ChatThread[]) => {
     setChatThreads((prev) => {
@@ -251,7 +273,6 @@ export const Screen4Workspace: React.FC<Screen4WorkspaceProps> = ({
     };
     persistThreads((prev) => [newThread, ...prev]);
     setActiveThreadId(newThread.id);
-    setChatHistoryOpen(false);
   };
 
   const handleDeleteThread = (threadId: string) => {
@@ -617,15 +638,24 @@ export const Screen4Workspace: React.FC<Screen4WorkspaceProps> = ({
       timestamp: Date.now(),
     };
 
-    // Ensure an active persistent thread exists
+    // Ensure an active persistent thread exists and capture accurate base messages
     let targetThreadId = activeThreadId;
-    if (!targetThreadId) {
+    let baseMessages: TutorMessage[] = [];
+    const existingActive = targetThreadId
+      ? chatThreads.find((th) => th.id === targetThreadId)
+      : undefined;
+
+    if (existingActive) {
+      baseMessages = existingActive.messages;
+    } else {
       const existingForStep = chatThreads.find((th) => th.stepId === stepId);
       if (existingForStep) {
         targetThreadId = existingForStep.id;
+        baseMessages = existingForStep.messages;
         setActiveThreadId(targetThreadId);
       } else {
         targetThreadId = `chat-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+        baseMessages = [];
         const created: ChatThread = {
           id: targetThreadId,
           title: `${currentStep.headline}`.slice(0, 48) || userMessage.slice(0, 36),
@@ -640,8 +670,6 @@ export const Screen4Workspace: React.FC<Screen4WorkspaceProps> = ({
       }
     }
 
-    const baseMessages =
-      chatThreads.find((th) => th.id === targetThreadId)?.messages ?? activeMessages;
     const nextHistory = [...baseMessages, userMsg];
 
     persistThreads((prev) =>
@@ -665,21 +693,22 @@ export const Screen4Workspace: React.FC<Screen4WorkspaceProps> = ({
       updatedAt: Date.now(),
     }));
 
-    // Offline instant hints for Sample Decks when language is Indonesian/English and using quick triggers
+    // Offline instant hints for Sample Decks ONLY when UI language matches the sample deck language
     if (
       deck.isSampleDeck &&
       trigger &&
       currentStep.offlineTutorHints &&
       !expand &&
-      language !== 'zh'
+      language === (deck.detectedLanguage || 'id')
     ) {
       const hints = currentStep.offlineTutorHints;
+      const latestWrong = activeQResult.latestWrongAnswer ?? outcome.latestWrongAnswer;
       let offlineReply: string | undefined;
       if (trigger === 'Explain Simpler') offlineReply = hints.simpler;
       else if (trigger === 'Real-World Example') offlineReply = hints.example;
       else if (trigger === 'Why Did I Miss That?') {
-        offlineReply = outcome.latestWrongAnswer
-          ? `${outcome.latestWrongAnswer}: ${hints.whyMissed || currentStep.check.trapExplanation}`
+        offlineReply = latestWrong
+          ? `${latestWrong}: ${hints.whyMissed || currentStep.check.trapExplanation}`
           : hints.whyMissed || currentStep.check.trapExplanation;
       } else if (trigger === '1-Question Check') offlineReply = hints.extraCheck;
 
@@ -827,6 +856,59 @@ export const Screen4Workspace: React.FC<Screen4WorkspaceProps> = ({
           ))}
         </div>
 
+        {/* Persistent ChatGPT-Style AI Chat History in Left Rail */}
+        <div className="p-2 space-y-1.5">
+          <div className="px-1 py-1 flex items-center justify-between gap-1">
+            <span className="font-mono text-[11px] text-[var(--text-muted)]">
+              {t.tutor.chatHistoryTitle} ({chatThreads.length})
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                handleCreateNewChat();
+                setChatHistoryOpen(true);
+                setMobileHistoryOpen(false);
+                setMobileAiOpen(true);
+              }}
+              className="font-mono text-[10px] font-semibold text-[var(--accent-primary)] hover:underline cursor-pointer"
+            >
+              + {t.tutor.newChatBtn}
+            </button>
+          </div>
+          {chatThreads.length === 0 ? (
+            <p className="px-1 py-1 text-[11px] text-[var(--text-muted)] leading-snug">
+              {t.tutor.noThreads}
+            </p>
+          ) : (
+            <div className="space-y-1 max-h-44 overflow-y-auto">
+              {chatThreads.slice(0, 8).map((th) => {
+                const isSelected = th.id === activeThreadId;
+                return (
+                  <button
+                    key={th.id}
+                    type="button"
+                    onClick={() => {
+                      setActiveThreadId(th.id);
+                      setMobileHistoryOpen(false);
+                      setMobileAiOpen(true);
+                    }}
+                    className={`w-full text-left px-2 py-1.5 text-xs rounded-[2px] border transition-colors cursor-pointer ${
+                      isSelected
+                        ? 'bg-[var(--bg-elevated)] border-[var(--accent-primary)] text-[var(--text-primary)] font-medium'
+                        : 'bg-transparent border-transparent hover:bg-[var(--bg-elevated)] text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    <div className="truncate">{th.title}</div>
+                    <div className="font-mono text-[10px] text-[var(--text-muted)] tabular-nums">
+                      {th.messages.length} msgs
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
         {historySummaries.length > 1 && (
           <div className="p-2 space-y-1">
             <div className="px-1 py-1 font-mono text-[11px] text-[var(--text-muted)]">
@@ -876,7 +958,9 @@ export const Screen4Workspace: React.FC<Screen4WorkspaceProps> = ({
             }`}
           >
             <PanelLeft className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>{t.tutor.historyBtn}</span>
+            <span>
+              {t.tutor.historyBtn} ({chatThreads.length})
+            </span>
           </button>
           <span className="font-display text-xs font-bold text-[var(--text-primary)] truncate">
             {activeThread?.title || t.tutor.title}
@@ -893,17 +977,23 @@ export const Screen4Workspace: React.FC<Screen4WorkspaceProps> = ({
         </button>
       </div>
 
-      {/* Collapsible Study Chat History Sidebar */}
+      {/* Collapsible Study Chat History Sidebar (ChatGPT-Style) */}
       {chatHistoryOpen && (
-        <div className="border-b border-[var(--border-hairline)] bg-[var(--bg-canvas)] max-h-64 overflow-y-auto p-2.5 space-y-2 shrink-0">
+        <div className="border-b border-[var(--border-hairline)] bg-[var(--bg-canvas)] max-h-44 overflow-y-auto p-2.5 space-y-2 shrink-0">
           <div className="flex items-center justify-between px-1">
             <span className="font-mono text-[11px] font-semibold text-[var(--text-muted)]">
               {t.tutor.chatHistoryTitle} ({chatThreads.length})
             </span>
+            <span className="font-mono text-[10px] text-[var(--text-muted)]">
+              {t.tutor.chatHistorySubtitle}
+            </span>
           </div>
 
           {chatThreads.length === 0 ? (
-            <p className="text-xs text-[var(--text-muted)] px-1 py-2">{t.tutor.noThreads}</p>
+            <div className="p-2 border border-dashed border-[var(--border-hairline)] rounded-[2px] text-xs text-[var(--text-muted)] space-y-1">
+              <div className="font-medium text-[var(--text-primary)]">{t.tutor.noThreads}</div>
+              <p className="text-[11px] leading-snug">{t.tutor.chatsEmptyAction}</p>
+            </div>
           ) : (
             <div className="space-y-1">
               {chatThreads.map((th) => {
@@ -1228,6 +1318,27 @@ export const Screen4Workspace: React.FC<Screen4WorkspaceProps> = ({
               </div>
             )}
 
+            {/* Periodic Motivational Micro-Message Banner on Study Step */}
+            {visibleMotivation && (
+              <div className="px-5 py-2.5 border-b border-[var(--border-hairline)] bg-[var(--bg-elevated)] flex items-center justify-between gap-2 text-xs text-[var(--text-primary)]">
+                <div className="flex items-center gap-2 min-w-0">
+                  <Sparkles
+                    className="w-3.5 h-3.5 text-[var(--accent-primary)] shrink-0"
+                    aria-hidden="true"
+                  />
+                  <span>{visibleMotivation.message}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setDismissedMotivationKey(visibleMotivation.key)}
+                  aria-label={t.common.close}
+                  className="p-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)] shrink-0 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+
             {/* Step Content Body */}
             <div className="p-5 sm:p-6 space-y-5">
               <div className="flex flex-wrap items-start justify-between gap-3">
@@ -1500,10 +1611,23 @@ export const Screen4Workspace: React.FC<Screen4WorkspaceProps> = ({
             </div>
 
             {/* Motivational Micro-Message Banner (periodic encouragement) */}
-            {motivationalBanner && (
-              <div className="px-5 py-2.5 border-b border-[var(--border-hairline)] bg-[var(--bg-elevated)] flex items-center gap-2 text-xs text-[var(--text-primary)]">
-                <Sparkles className="w-3.5 h-3.5 text-[var(--accent-primary)] shrink-0" aria-hidden="true" />
-                <span>{motivationalBanner}</span>
+            {visibleMotivation && (
+              <div className="px-5 py-2.5 border-b border-[var(--border-hairline)] bg-[var(--bg-elevated)] flex items-center justify-between gap-2 text-xs text-[var(--text-primary)]">
+                <div className="flex items-center gap-2 min-w-0">
+                  <Sparkles
+                    className="w-3.5 h-3.5 text-[var(--accent-primary)] shrink-0"
+                    aria-hidden="true"
+                  />
+                  <span>{visibleMotivation.message}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setDismissedMotivationKey(visibleMotivation.key)}
+                  aria-label={t.common.close}
+                  className="p-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)] shrink-0 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
               </div>
             )}
 

@@ -77,6 +77,7 @@ export interface Translations {
     openDeck: string;
     roundsLabel: string;
     stepsLabel: string;
+    motivationLine: string;
     chips: Record<LearningStyle, string>;
   };
   screen2: {
@@ -98,6 +99,9 @@ export interface Translations {
   screen3: {
     stepTag: string;
     subtitle: string;
+    presetsTitle: (subject: string) => string;
+    presetsDesc: string;
+    presetApplied: string;
     subtopicPlaceholderPrefix: string;
     assignmentBoxTitle: string;
     assignmentBoxDesc: string;
@@ -170,9 +174,12 @@ export interface Translations {
     historyBtn: string;
     newChatBtn: string;
     chatHistoryTitle: string;
+    chatHistorySubtitle: string;
     noThreads: string;
+    chatsEmptyAction: string;
     untitledChat: string;
     deleteConfirm: string;
+    openInTutor: string;
     quickTriggers: {
       simpler: string;
       example: string;
@@ -224,6 +231,7 @@ export interface Translations {
     copyCodeBtn: string;
     recentPacksTitle: string;
     openInStudentMode: string;
+    quickPresetsLabel: string;
   };
   drawers: {
     scratchpadTitle: string;
@@ -246,6 +254,7 @@ export interface Translations {
     saveKey: string;
   };
   motivational: {
+    studyStep: string[];
     quizHalfway: string[];
     recoveredFromWrong: string[];
     stepCompleted: string[];
@@ -332,6 +341,7 @@ export const TRANSLATIONS: Record<AppLanguage, Translations> = {
       openDeck: 'Open Deck',
       roundsLabel: 'Rounds',
       stepsLabel: 'Steps',
+      motivationLine: 'Small focused steps build lasting mastery—take it one card at a time.',
       chips: {
         'Hands-On': 'Hands-On / Practice',
         Visual: 'Visual / Diagram',
@@ -377,7 +387,10 @@ export const TRANSLATIONS: Record<AppLanguage, Translations> = {
     },
     screen3: {
       stepTag: 'Step 3 of 3',
-      subtitle: 'Add your topic, exam grid (kisi-kisi), study notes, or a teacher assignment code.',
+      subtitle: 'Add your topic, exam grid (kisi-kisi), study notes, or pick a ready-made subject prompt below.',
+      presetsTitle: (subject) => `Pre-Made Prompts · ${subject}`,
+      presetsDesc: 'Click any ready-made prompt to auto-fill topic, syllabus targets, and core notes.',
+      presetApplied: 'Loaded',
       subtopicPlaceholderPrefix: 'Example:',
       assignmentBoxTitle: 'Have a Teacher Assignment or Shareable Code?',
       assignmentBoxDesc: 'Paste the share code (STUDIUM-ASN:...) or assignment text to auto-fill below.',
@@ -453,9 +466,12 @@ export const TRANSLATIONS: Record<AppLanguage, Translations> = {
       historyBtn: 'Chat History',
       newChatBtn: 'New Chat',
       chatHistoryTitle: 'Study Chat History',
+      chatHistorySubtitle: 'Saved AI Tutor Threads',
       noThreads: 'No saved conversations yet.',
+      chatsEmptyAction: 'Start your first AI Tutor chat below or click + New Chat.',
       untitledChat: 'New Study Chat',
       deleteConfirm: 'Delete',
+      openInTutor: 'Open thread',
       quickTriggers: {
         simpler: 'Explain Simpler',
         example: 'Real-World Example',
@@ -510,6 +526,7 @@ export const TRANSLATIONS: Record<AppLanguage, Translations> = {
       copyCodeBtn: 'Copy Shareable Code',
       recentPacksTitle: 'Recent Teacher Packs',
       openInStudentMode: 'Preview in Student Mode',
+      quickPresetsLabel: 'Quick Pre-Made Topics (1-Click Fill)',
     },
     drawers: {
       scratchpadTitle: 'Scratchpad & Calculator',
@@ -534,6 +551,12 @@ export const TRANSLATIONS: Record<AppLanguage, Translations> = {
       saveKey: 'Save Key',
     },
     motivational: {
+      studyStep: [
+        'One clear step at a time — take 30 seconds to picture the core idea before quizzing.',
+        'Consistent small sessions beat late-night cramming every single time.',
+        'Great focus! Notice how each concept connects directly to your exam target.',
+        'You are building real recall right now — read actively and test yourself.',
+      ],
       quizHalfway: [
         'Halfway through this quiz — steady pace, keep going!',
         'Question 3 checkpoint: you are locking in the core idea.',
@@ -631,6 +654,7 @@ export const TRANSLATIONS: Record<AppLanguage, Translations> = {
       openDeck: 'Buka Dek',
       roundsLabel: 'Babak',
       stepsLabel: 'Langkah',
+      motivationLine: 'Langkah kecil yang terfokus membangun pemahaman jangka panjang — pelajari satu kartu per waktu.',
       chips: {
         'Hands-On': 'Praktek Langsung',
         Visual: 'Visual / Diagram',
@@ -676,7 +700,10 @@ export const TRANSLATIONS: Record<AppLanguage, Translations> = {
     },
     screen3: {
       stepTag: 'Langkah 3 dari 3',
-      subtitle: 'Masukkan topik, kisi-kisi ujian, catatan materi, atau kode tugas dari guru.',
+      subtitle: 'Masukkan topik, kisi-kisi, catatan materi, atau pilih prompt siap pakai sesuai mata pelajaran.',
+      presetsTitle: (subject) => `Prompt Siap Pakai · ${subject}`,
+      presetsDesc: 'Klik salah satu topik di bawah untuk mengisi topik, kisi-kisi, dan materi dasar secara otomatis.',
+      presetApplied: 'Terisi',
       subtopicPlaceholderPrefix: 'Contoh:',
       assignmentBoxTitle: 'Punya Tugas atau Kode Bagikan dari Guru?',
       assignmentBoxDesc: 'Tempel kode tugas (STUDIUM-ASN:...) atau teks tugas untuk mengisi otomatis.',
@@ -752,9 +779,12 @@ export const TRANSLATIONS: Record<AppLanguage, Translations> = {
       historyBtn: 'Riwayat Chat',
       newChatBtn: 'Chat Baru',
       chatHistoryTitle: 'Riwayat Chat Belajar',
+      chatHistorySubtitle: 'Percakapan Tutor AI Tersimpan',
       noThreads: 'Belum ada percakapan tersimpan.',
+      chatsEmptyAction: 'Mulai tanya Tutor AI di bawah atau klik + Chat Baru.',
       untitledChat: 'Chat Belajar Baru',
       deleteConfirm: 'Hapus',
+      openInTutor: 'Buka percakapan',
       quickTriggers: {
         simpler: 'Jelaskan Lebih Simpel',
         example: 'Contoh Dunia Nyata',
@@ -809,6 +839,7 @@ export const TRANSLATIONS: Record<AppLanguage, Translations> = {
       copyCodeBtn: 'Salin Kode Tugas',
       recentPacksTitle: 'Paket Guru Terbaru',
       openInStudentMode: 'Pratinjau di Mode Siswa',
+      quickPresetsLabel: 'Topik Cepat Siap Pakai (Isi 1 Klik)',
     },
     drawers: {
       scratchpadTitle: 'Coretan & Kalkulator',
@@ -833,6 +864,12 @@ export const TRANSLATIONS: Record<AppLanguage, Translations> = {
       saveKey: 'Simpan Kunci',
     },
     motivational: {
+      studyStep: [
+        'Satu langkah jelas per waktu — pahami konsep intinya sebelum masuk ke kuis.',
+        'Belajar singkat secara rutin jauh lebih efektif daripada sistem kebut semalam.',
+        'Fokus bagus! Perhatikan bagaimana setiap konsep terhubung langsung ke kisi-kisi.',
+        'Anda sedang melatih daya ingat aktif — baca perlahan lalu uji diri Anda.',
+      ],
       quizHalfway: [
         'Sudah setengah jalan di kuis ini — pertahankan fokusnya!',
         'Pos pemeriksaan Soal 3: konsep inti mulai terkunci.',
@@ -929,6 +966,7 @@ export const TRANSLATIONS: Record<AppLanguage, Translations> = {
       openDeck: '打开卡片组',
       roundsLabel: '轮',
       stepsLabel: '步',
+      motivationLine: '一次专注一张卡片，稳扎稳打建立长期记忆。',
       chips: {
         'Hands-On': '动手实践',
         Visual: '图表视觉',
@@ -971,7 +1009,10 @@ export const TRANSLATIONS: Record<AppLanguage, Translations> = {
     },
     screen3: {
       stepTag: '第 3 步（共 3 步）',
-      subtitle: '输入主题、考纲要点 (kisi-kisi)、学习笔记，或粘贴教师分享的任务码。',
+      subtitle: '输入主题、考纲要点、学习笔记，或直接选用下方按学科预置的主题模板。',
+      presetsTitle: (subject) => `学科预置主题 · ${subject}`,
+      presetsDesc: '点击下方任意预置模板，自动填充主题、考纲要点与核心笔记。',
+      presetApplied: '已填入',
       subtopicPlaceholderPrefix: '示例：',
       assignmentBoxTitle: '收到教师布置的任务或分享码？',
       assignmentBoxDesc: '粘贴分享码 (STUDIUM-ASN:...) 或作业文本即可自动填充下方内容。',
@@ -1046,9 +1087,12 @@ export const TRANSLATIONS: Record<AppLanguage, Translations> = {
       historyBtn: '聊天记录',
       newChatBtn: '新对话',
       chatHistoryTitle: '学习对话历史',
+      chatHistorySubtitle: '已保存的 AI 导师对话',
       noThreads: '暂无已保存的对话记录。',
+      chatsEmptyAction: '在下方提问或点击「+ 新对话」开始交流。',
       untitledChat: '新学习对话',
       deleteConfirm: '删除',
+      openInTutor: '打开对话',
       quickTriggers: {
         simpler: '更通俗地解释',
         example: '举个现实例子',
@@ -1100,6 +1144,7 @@ export const TRANSLATIONS: Record<AppLanguage, Translations> = {
       copyCodeBtn: '复制分享码',
       recentPacksTitle: '最近生成的教学包',
       openInStudentMode: '在学生模式中预览',
+      quickPresetsLabel: '快速预置主题（一键填充）',
     },
     drawers: {
       scratchpadTitle: '草稿本与计算器',
@@ -1122,6 +1167,12 @@ export const TRANSLATIONS: Record<AppLanguage, Translations> = {
       saveKey: '保存密钥',
     },
     motivational: {
+      studyStep: [
+        '一次专心学透一步——先用 30 秒在脑海中勾勒核心概念，再开始测验。',
+        '每天简短而专注的复习，远胜过考前熬夜突击。',
+        '状态很棒！留意每张卡片是如何紧扣考试目标展开的。',
+        '您正在扎实构建长期记忆——主动思考并用 5 题小测验检验成果。',
+      ],
       quizHalfway: [
         '测验已经完成一半——节奏很稳，继续保持！',
         '第 3 题检查点：核心概念正在牢固建立。',

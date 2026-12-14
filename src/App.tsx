@@ -84,8 +84,8 @@ export default function App() {
   const [user, setUser] = useState<DemoUser | null>(() => loadDemoUser());
   const [guestRole, setGuestRole] = useState<UserRole>(() => loadDemoUser()?.role ?? 'student');
 
-  // Always start directly on "How do you learn?" (screen1), not an account-creation step
-  const [screen, setScreen] = useState<AppScreen>('screen1');
+  // Require Login/Sign-Up first to unlock "How do you learn?" (without making login a stepper stage)
+  const [screen, setScreen] = useState<AppScreen>(() => (loadDemoUser() ? 'screen1' : 'screen0'));
   const [returnScreen, setReturnScreen] = useState<AppScreen>('screen1');
   const [workspaceMode, setWorkspaceMode] = useState<'study' | 'quiz'>('study');
   const [maxReachedOrder, setMaxReachedOrder] = useState<number>(0);
@@ -163,6 +163,15 @@ export default function App() {
 
     const params = new URLSearchParams(window.location.search);
     if (params.get('autostart') === '1') {
+      const demoUser: DemoUser = {
+        name: 'Demo Student',
+        email: 'student.demo@studium.ai',
+        role: 'student',
+        loggedInAt: Date.now(),
+      };
+      setUser(demoUser);
+      setGuestRole('student');
+      saveDemoUser(demoUser);
       const sample = SAMPLE_DECKS[0];
       const session = createSessionFromDeck(sample, {
         language: loadLanguage(),
@@ -214,9 +223,7 @@ export default function App() {
   const handleSignOut = () => {
     setUser(null);
     saveDemoUser(null);
-    if (screen === 'screen0') {
-      setScreen('screen1');
-    }
+    setScreen('screen0');
   };
 
   const handleUpdateSession = (
@@ -391,7 +398,8 @@ export default function App() {
             : 'studySteps'
           : 'wrapUp';
 
-  const isStudentMode = activeRole === 'student' && screen !== 'screen0';
+  const isUnlocked = user !== null;
+  const isStudentMode = isUnlocked && activeRole === 'student' && screen !== 'screen0';
   const isWorkspaceActive = isStudentMode && screen === 'screen4' && activeSession !== null;
   const progressPercent = activeSession
     ? Math.round(
@@ -433,29 +441,33 @@ export default function App() {
         onSelectStage={handleSelectStepperStage}
       />
 
-      {/* Optional Visual Sign-In / Sign-Up View (accessible from header, not a study step) */}
-      {screen === 'screen0' && (
+      {/* Visual Sign-In / Sign-Up Gate (unlocks How do you learn?, never shown as a stepper step) */}
+      {(!isUnlocked || screen === 'screen0') && (
         <Screen0Auth
           language={language}
           currentUser={user}
           hasActiveSession={activeSession !== null}
           onUnlock={handleUnlockUser}
-          onReturnToSession={() => {
-            if (activeRole === 'teacher') {
-              setScreen('screen1');
-            } else if (returnScreen !== 'screen0') {
-              setScreen(returnScreen);
-            } else if (activeSession) {
-              setScreen(activeSession.isFinished ? 'screen5' : 'screen4');
-            } else {
-              setScreen('screen1');
-            }
-          }}
+          onReturnToSession={
+            isUnlocked
+              ? () => {
+                  if (activeRole === 'teacher') {
+                    setScreen('screen1');
+                  } else if (returnScreen !== 'screen0') {
+                    setScreen(returnScreen);
+                  } else if (activeSession) {
+                    setScreen(activeSession.isFinished ? 'screen5' : 'screen4');
+                  } else {
+                    setScreen('screen1');
+                  }
+                }
+              : undefined
+          }
         />
       )}
 
       {/* Teacher Mode Workspace */}
-      {screen !== 'screen0' && activeRole === 'teacher' && (
+      {isUnlocked && screen !== 'screen0' && activeRole === 'teacher' && (
         <TeacherStudio
           language={language}
           onStatusNotice={setStatusNotice}

@@ -130,48 +130,50 @@ export const TopUtilityBar: React.FC<TopUtilityBarProps> = ({
 
           <button
             type="button"
-            onClick={onExitToStart}
-            className="font-display text-base font-bold tracking-tight text-[var(--text-primary)] whitespace-nowrap shrink-0 cursor-pointer"
+            onClick={user ? onExitToStart : undefined}
+            className={`font-display text-base font-bold tracking-tight text-[var(--text-primary)] whitespace-nowrap shrink-0 ${
+              user ? 'cursor-pointer' : 'cursor-default'
+            }`}
           >
             studium.ai
           </button>
 
-          {/* Student / Teacher Mode Switcher */}
-          <div className="hidden md:flex items-center gap-2 pl-2 border-l border-[var(--border-hairline)]">
-            {user && (
+          {/* Student / Teacher Mode Switcher (unlocked after sign-in) */}
+          {user && (
+            <div className="hidden md:flex items-center gap-2 pl-2 border-l border-[var(--border-hairline)]">
               <span className="text-xs font-medium text-[var(--text-primary)] truncate max-w-[120px]">
                 {user.name}
               </span>
-            )}
-            <div
-              className="inline-flex border border-[var(--border-hairline)] rounded-[2px] overflow-hidden"
-              role="group"
-              aria-label={t.auth.roleLabel}
-            >
-              <button
-                type="button"
-                onClick={() => onSwitchRole('student')}
-                className={`px-2 py-0.5 text-[11px] font-mono transition-colors cursor-pointer ${
-                  activeRole === 'student'
-                    ? 'bg-[var(--accent-primary)] text-white font-semibold'
-                    : 'bg-[var(--bg-canvas)] text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-                }`}
+              <div
+                className="inline-flex border border-[var(--border-hairline)] rounded-[2px] overflow-hidden"
+                role="group"
+                aria-label={t.auth.roleLabel}
               >
-                {t.common.student}
-              </button>
-              <button
-                type="button"
-                onClick={() => onSwitchRole('teacher')}
-                className={`px-2 py-0.5 text-[11px] font-mono transition-colors cursor-pointer ${
-                  activeRole === 'teacher'
-                    ? 'bg-[var(--accent-primary)] text-white font-semibold'
-                    : 'bg-[var(--bg-canvas)] text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-                }`}
-              >
-                {t.common.teacher}
-              </button>
+                <button
+                  type="button"
+                  onClick={() => onSwitchRole('student')}
+                  className={`px-2 py-0.5 text-[11px] font-mono transition-colors cursor-pointer ${
+                    activeRole === 'student'
+                      ? 'bg-[var(--accent-primary)] text-white font-semibold'
+                      : 'bg-[var(--bg-canvas)] text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  {t.common.student}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onSwitchRole('teacher')}
+                  className={`px-2 py-0.5 text-[11px] font-mono transition-colors cursor-pointer ${
+                    activeRole === 'teacher'
+                      ? 'bg-[var(--accent-primary)] text-white font-semibold'
+                      : 'bg-[var(--bg-canvas)] text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  {t.common.teacher}
+                </button>
+              </div>
             </div>
-          </div>
+          )}
         </div>
 
         <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 flex-wrap justify-end">
@@ -209,14 +211,16 @@ export const TopUtilityBar: React.FC<TopUtilityBarProps> = ({
             </>
           )}
 
-          {/* Mobile compact role toggle */}
-          <button
-            type="button"
-            onClick={() => onSwitchRole(activeRole === 'student' ? 'teacher' : 'student')}
-            className="md:hidden inline-flex items-center px-2 py-1.5 text-[11px] font-mono font-semibold border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-[var(--text-primary)] rounded-[2px] whitespace-nowrap cursor-pointer"
-          >
-            {activeRole === 'student' ? t.common.student : t.common.teacher}
-          </button>
+          {/* Mobile compact role toggle (unlocked after sign-in) */}
+          {user && (
+            <button
+              type="button"
+              onClick={() => onSwitchRole(activeRole === 'student' ? 'teacher' : 'student')}
+              className="md:hidden inline-flex items-center px-2 py-1.5 text-[11px] font-mono font-semibold border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-[var(--text-primary)] rounded-[2px] whitespace-nowrap cursor-pointer"
+            >
+              {activeRole === 'student' ? t.common.student : t.common.teacher}
+            </button>
+          )}
 
           {/* Persistent Language Switcher: EN / ID / 中文 */}
           <div
