@@ -9,6 +9,9 @@ import {
   buildWeakStepsDeck,
   getSessionMasteryStats,
   isSprintRapidRecallStep,
+  encodeTeacherAssignmentCode,
+  decodeTeacherAssignmentCode,
+  getStepQuizQuestions,
 } from './studyLogic';
 import { Deck, StepOutcome } from '../types/study';
 
@@ -173,3 +176,25 @@ test('buildWeakStepsDeck extracts only missed or unattempted steps', () => {
   assert.equal(stats.retryCount, 2);
   assert.equal(stats.accuracyPercent, 50);
 });
+
+test('encodeTeacherAssignmentCode and decodeTeacherAssignmentCode roundtrip unicode payloads', () => {
+  const payload = {
+    subject: 'Biologi',
+    gradeLevel: 'Kelas 10',
+    topic: 'Sel & Virus — 细胞结构',
+    kisiKisi: '1. Prokariotik vs Eukariotik',
+    materi: 'Sel prokariotik tidak memiliki membran inti.',
+  };
+  const code = encodeTeacherAssignmentCode(payload);
+  assert.equal(code.startsWith('STUDIUM-ASN:'), true);
+  const decoded = decodeTeacherAssignmentCode(`Assignment:\n${code}`);
+  assert.deepEqual(decoded, payload);
+  assert.equal(decodeTeacherAssignmentCode('not a valid code'), null);
+});
+
+test('getStepQuizQuestions falls back to check when quiz array is absent', () => {
+  const qs = getStepQuizQuestions(mockDeck.rounds[0].steps[0]);
+  assert.equal(qs.length, 1);
+  assert.equal(qs[0].question, 'What forms the bilayer?');
+});
+

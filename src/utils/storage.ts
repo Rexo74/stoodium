@@ -1,9 +1,20 @@
-import { SessionHistorySummary, StudySession } from '../types/study';
+import {
+  AppLanguage,
+  ChatThread,
+  DemoUser,
+  SessionHistorySummary,
+  StudySession,
+  TeacherMaterialPack,
+} from '../types/study';
 import { getTotalStepsCount } from './studyLogic';
 
 const ACTIVE_SESSION_KEY = 'stepgrid_active_session_v1';
 const HISTORY_SESSIONS_KEY = 'stepgrid_history_sessions_v1';
 const THEME_KEY = 'stepgrid_theme_v1';
+const LANGUAGE_KEY = 'studium_language_v1';
+const AUTH_USER_KEY = 'studium_demo_user_v1';
+const CHAT_THREADS_KEY = 'studium_chat_threads_v1';
+const TEACHER_PACKS_KEY = 'studium_teacher_packs_v1';
 
 export type ThemeMode = 'dark' | 'paper';
 
@@ -21,6 +32,90 @@ export function saveTheme(theme: ThemeMode): void {
     window.localStorage.setItem(THEME_KEY, theme);
   } catch {
     // Ignore storage errors in restricted webviews
+  }
+}
+
+export function loadLanguage(): AppLanguage {
+  try {
+    const raw = window.localStorage.getItem(LANGUAGE_KEY);
+    if (raw === 'id' || raw === 'zh' || raw === 'en') {
+      return raw;
+    }
+    return 'en';
+  } catch {
+    return 'en';
+  }
+}
+
+export function saveLanguage(lang: AppLanguage): void {
+  try {
+    window.localStorage.setItem(LANGUAGE_KEY, lang);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function loadDemoUser(): DemoUser | null {
+  try {
+    const raw = window.localStorage.getItem(AUTH_USER_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as DemoUser;
+    if (!parsed || !parsed.email || (parsed.role !== 'student' && parsed.role !== 'teacher')) {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+export function saveDemoUser(user: DemoUser | null): void {
+  try {
+    if (user) {
+      window.localStorage.setItem(AUTH_USER_KEY, JSON.stringify(user));
+    } else {
+      window.localStorage.removeItem(AUTH_USER_KEY);
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function loadChatThreads(): ChatThread[] {
+  try {
+    const raw = window.localStorage.getItem(CHAT_THREADS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as ChatThread[];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveChatThreads(threads: ChatThread[]): void {
+  try {
+    window.localStorage.setItem(CHAT_THREADS_KEY, JSON.stringify(threads.slice(0, 30)));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function loadTeacherPacks(): TeacherMaterialPack[] {
+  try {
+    const raw = window.localStorage.getItem(TEACHER_PACKS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as TeacherMaterialPack[];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveTeacherPacks(packs: TeacherMaterialPack[]): void {
+  try {
+    window.localStorage.setItem(TEACHER_PACKS_KEY, JSON.stringify(packs.slice(0, 15)));
+  } catch {
+    // Ignore storage errors
   }
 }
 

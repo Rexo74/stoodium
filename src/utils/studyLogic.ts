@@ -1,4 +1,85 @@
-import { Deck, PacingMode, Round, StepOutcome, StudySession, StudyStep } from '../types/study';
+import {
+  Deck,
+  PacingMode,
+  QuizQuestion,
+  Round,
+  StepOutcome,
+  StudySession,
+  StudyStep,
+} from '../types/study';
+
+export interface DecodedTeacherAssignment {
+  subject: string;
+  gradeLevel?: string;
+  topic: string;
+  kisiKisi: string;
+  materi: string;
+}
+
+const ASSIGNMENT_PREFIX = 'STUDIUM-ASN:';
+
+export function encodeTeacherAssignmentCode(payload: DecodedTeacherAssignment): string {
+  const json = JSON.stringify(payload);
+  const bytes = new TextEncoder().encode(json);
+  let binary = '';
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return `${ASSIGNMENT_PREFIX}${btoa(binary)}`;
+}
+
+export function decodeTeacherAssignmentCode(rawInput: string): DecodedTeacherAssignment | null {
+  const trimmed = rawInput.trim();
+  if (!trimmed) return null;
+
+  const prefixIdx = trimmed.indexOf(ASSIGNMENT_PREFIX);
+  if (prefixIdx === -1) return null;
+
+  const token = trimmed.slice(prefixIdx + ASSIGNMENT_PREFIX.length).split(/\s+/)[0];
+  if (!token) return null;
+
+  try {
+    const binary = atob(token);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    const json = new TextDecoder().decode(bytes);
+    const parsed = JSON.parse(json) as Partial<DecodedTeacherAssignment>;
+    if (!parsed || typeof parsed !== 'object' || (!parsed.topic && !parsed.materi)) {
+      return null;
+    }
+    return {
+      subject: String(parsed.subject || 'General'),
+      gradeLevel: parsed.gradeLevel ? String(parsed.gradeLevel) : undefined,
+      topic: String(parsed.topic || ''),
+      kisiKisi: String(parsed.kisiKisi || ''),
+      materi: String(parsed.materi || ''),
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Normalizes a step's quiz to an array of 5 structured multiple-choice questions.
+ * Falls back cleanly if a step only provides a single `check` question.
+ */
+export function getStepQuizQuestions(step: StudyStep): QuizQuestion[] {
+  if (Array.isArray(step.quiz) && step.quiz.length > 0) {
+    return step.quiz;
+  }
+  return [
+    {
+      id: `${step.id}-q1`,
+      question: step.check.question,
+      options: step.check.options,
+      correctIndex: step.check.correctIndex,
+      optionExplanations: step.check.optionExplanations,
+      trapExplanation: step.check.trapExplanation,
+    },
+  ];
+}
 
 /**
  * Cleans raw pasted notes/slides by stripping page numbers, slide footers,
@@ -20,7 +101,6 @@ export function cleanRawNotes(rawText: string): string {
       continue;
     }
 
-    // Remove standalone page numbers: "12", "- 12 -", "Page 4 of 20", "Hal. 3", "Slide 5"
     if (
       /^[-–—]?\s*\d{1,4}\s*[-–—]?$/.test(line) ||
       /^(page|hal|halaman|slide|sl)\.?\s*\d+(\s*(of|dari|\/)\s*\d+)?$/i.test(line)
@@ -28,7 +108,6 @@ export function cleanRawNotes(rawText: string): string {
       continue;
     }
 
-    // Remove common slide header/footer noise like "CONFIDENTIAL", "Copyright © 2024..."
     if (/^(copyright\s*©|all rights reserved|www\.\S+\.\S+)$/i.test(line)) {
       continue;
     }
@@ -36,7 +115,6 @@ export function cleanRawNotes(rawText: string): string {
     cleanedLines.push(line);
   }
 
-  // Rejoin broken mid-sentence line wraps while preserving bullets and paragraphs
   const resultParagraphs: string[] = [];
   let buffer = '';
 
@@ -66,7 +144,6 @@ export function cleanRawNotes(rawText: string): string {
     if (!buffer) {
       buffer = line;
     } else if (buffer.endsWith('-')) {
-      // Fix hyphenated word break across lines
       buffer = buffer.slice(0, -1) + line;
     } else if (/[.!?:;]$/.test(buffer)) {
       flushBuffer();
@@ -82,7 +159,6 @@ export function cleanRawNotes(rawText: string): string {
 
 /**
  * Safe recursive-descent math evaluator for the built-in Scratchpad calculator.
- * Supports +, -, *, /, ^, %, parentheses, pi, e, and sqrt/sin/cos/tan/log/ln/abs.
  */
 export function evaluateMathExpression(input: string): { result: string | null; error: string | null } {
   const expr = input.trim();
@@ -273,10 +349,6 @@ export function evaluateMathExpression(input: string): { result: string | null; 
   }
 }
 
-/**
- * Detects embedded in-app webviews (Instagram, WhatsApp, TikTok, Line, Facebook)
- * where localStorage may not persist across sessions.
- */
 export function detectInAppWebView(userAgent: string): { isInApp: boolean; appName: string | null } {
   if (!userAgent) return { isInApp: false, appName: null };
 
@@ -358,10 +430,6 @@ export function isSprintRapidRecallStep(
   return globalStep > 0 && globalStep % 3 === 0;
 }
 
-/**
- * Filters a deck down to only weak/missed steps (needed_retry or unattempted)
- * and re-chunks them into clean rounds of at most 4 steps for focused replay.
- */
 export function buildWeakStepsDeck(deck: Deck, outcomes: Record<string, StepOutcome>): Deck {
   const weakSteps: StudyStep[] = [];
   for (const round of deck.rounds) {

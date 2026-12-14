@@ -1,13 +1,35 @@
+export type AppLanguage = 'en' | 'id' | 'zh';
+
+export type UserRole = 'student' | 'teacher';
+
+export interface DemoUser {
+  name: string;
+  email: string;
+  role: UserRole;
+  loggedInAt: number;
+}
+
 export type LearningStyle = 'Hands-On' | 'Visual' | 'Analogy' | 'Exam Drill';
 
 export type PacingMode = 'sprint' | 'balanced' | 'deep';
 
 export type SubjectCategory = 'IPA' | 'IPS' | 'Bahasa' | string;
 
+export interface QuizQuestion {
+  id?: string;
+  question: string;
+  options: string[];
+  correctIndex: number;
+  /** Per-option explanation explaining specifically why each option is right or wrong. */
+  optionExplanations?: string[];
+  trapExplanation: string;
+}
+
 export interface StepCheck {
   question: string;
   options: string[];
   correctIndex: number;
+  optionExplanations?: string[];
   trapExplanation: string;
 }
 
@@ -29,6 +51,7 @@ export interface StudyStep {
   body: string;
   praktekAction: string;
   check: StepCheck;
+  quiz?: QuizQuestion[];
   generatedImageUrl?: string;
   // Optional offline pre-authored variations used only by built-in offline sample decks
   offlineVariants?: Partial<Record<LearningStyle, StepStyleVariant>>;
@@ -59,11 +82,22 @@ export interface Deck {
 
 export type StepOutcomeStatus = 'unattempted' | 'passed_first_try' | 'needed_retry';
 
+export interface QuizQuestionOutcome {
+  attempts: number;
+  selectedOptionIndex: number | null;
+  isCorrect: boolean;
+  hadWrongAttempt: boolean;
+  latestWrongAnswer: string | null;
+}
+
 export interface StepOutcome {
   status: StepOutcomeStatus;
   attempts: number;
   selectedOptionIndex: number | null;
   latestWrongAnswer: string | null;
+  /** Tracks 5-question quiz progress per step */
+  quizQuestionIndex?: number;
+  quizResults?: Record<number, QuizQuestionOutcome>;
 }
 
 export interface TutorMessage {
@@ -74,9 +108,39 @@ export interface TutorMessage {
   timestamp: number;
 }
 
+export interface ChatThread {
+  id: string;
+  title: string;
+  stepId?: string;
+  topicContext?: string;
+  messages: TutorMessage[];
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface TeacherMaterialPack {
+  id: string;
+  subject: string;
+  gradeLevel: string;
+  topic: string;
+  language: AppLanguage;
+  bahanMateri: string;
+  learningObjectives: string[];
+  quizIdeas: Array<{
+    question: string;
+    options: string[];
+    correctIndex: number;
+    explanation: string;
+  }>;
+  assignmentPrompt: string;
+  shareCode: string;
+  createdAt: number;
+}
+
 export interface StudySession {
   id: string;
   deck: Deck;
+  language?: AppLanguage;
   learningStyleInput: string;
   preferredStyle: LearningStyle;
   subjectCategory: SubjectCategory;

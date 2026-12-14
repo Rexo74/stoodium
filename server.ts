@@ -8,6 +8,7 @@ import {
   handleMediaExtract,
   handleStepImage,
   handleStepTransform,
+  handleTeacherGenerate,
   handleTutor,
 } from './api/_aiService.ts';
 
@@ -25,6 +26,7 @@ async function startServer() {
   app.get('/api/health', (req: Request, res: Response) => handleHealth(req, res));
   app.post('/api/media/extract', (req: Request, res: Response) => handleMediaExtract(req, res));
   app.post('/api/deck/generate', (req: Request, res: Response) => handleDeckGenerate(req, res));
+  app.post('/api/teacher/generate', (req: Request, res: Response) => handleTeacherGenerate(req, res));
   app.post('/api/step/image', (req: Request, res: Response) => handleStepImage(req, res));
   app.post('/api/step/transform', (req: Request, res: Response) => handleStepTransform(req, res));
   app.post('/api/tutor', (req: Request, res: Response) => handleTutor(req, res));

@@ -1,39 +1,52 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { SAMPLE_DECKS } from './data/sampleDecks';
 import {
+  AppLanguage,
   Deck,
+  DemoUser,
   LearningStyle,
   PacingMode,
   SessionHistorySummary,
   StudySession,
   SubjectCategory,
+  TeacherMaterialPack,
+  UserRole,
 } from './types/study';
 import { buildWeakStepsDeck, detectInAppWebView, getTotalStepsCount } from './utils/studyLogic';
 import { generateStudyDeck } from './utils/apiClient';
 import {
   getSessionHistorySummaries,
   loadActiveSession,
+  loadDemoUser,
+  loadLanguage,
   loadSessionRecords,
   loadTheme,
+  saveDemoUser,
+  saveLanguage,
   saveSession,
   saveTheme,
   ThemeMode,
 } from './utils/storage';
+import { getTranslations } from './i18n/translations';
 import { TopUtilityBar } from './components/TopUtilityBar';
+import { ProcessStageId } from './components/ProcessStepper';
+import { Screen0Auth } from './components/Screen0Auth';
 import { Screen1LearningStyle } from './components/Screen1LearningStyle';
 import { Screen2SubjectDuration } from './components/Screen2SubjectDuration';
 import { Screen3TopicMateri } from './components/Screen3TopicMateri';
 import { Screen4Workspace } from './components/Screen4Workspace';
 import { Screen5WrapUp } from './components/Screen5WrapUp';
+import { TeacherStudio } from './components/TeacherStudio';
 import { ScratchpadDrawer } from './components/ScratchpadDrawer';
 import { JumpToStepDrawer } from './components/JumpToStepDrawer';
 import { CheatSheetModal } from './components/CheatSheetModal';
 
-type AppScreen = 'screen1' | 'screen2' | 'screen3' | 'screen4' | 'screen5';
+type AppScreen = 'screen0' | 'screen1' | 'screen2' | 'screen3' | 'screen4' | 'screen5';
 
 function createSessionFromDeck(
   deck: Deck,
   opts: {
+    language: AppLanguage;
     learningStyleInput: string;
     preferredStyle: LearningStyle;
     subjectCategory: SubjectCategory;
@@ -46,6 +59,7 @@ function createSessionFromDeck(
   return {
     id: `sess-${now}-${Math.random().toString(36).slice(2, 6)}`,
     deck,
+    language: opts.language,
     learningStyleInput: opts.learningStyleInput,
     preferredStyle: opts.preferredStyle,
     subjectCategory: opts.subjectCategory,
@@ -66,7 +80,15 @@ function createSessionFromDeck(
 
 export default function App() {
   const [theme, setTheme] = useState<ThemeMode>(() => loadTheme());
+  const [language, setLanguage] = useState<AppLanguage>(() => loadLanguage());
+  const [user, setUser] = useState<DemoUser | null>(() => loadDemoUser());
+  const [guestRole, setGuestRole] = useState<UserRole>(() => loadDemoUser()?.role ?? 'student');
+
+  // Always start directly on "How do you learn?" (screen1), not an account-creation step
   const [screen, setScreen] = useState<AppScreen>('screen1');
+  const [returnScreen, setReturnScreen] = useState<AppScreen>('screen1');
+  const [workspaceMode, setWorkspaceMode] = useState<'study' | 'quiz'>('study');
+  const [maxReachedOrder, setMaxReachedOrder] = useState<number>(0);
 
   // Onboarding state
   const [learningStyleInput, setLearningStyleInput] = useState('');
@@ -99,6 +121,9 @@ export default function App() {
   const [jumpOpen, setJumpOpen] = useState(false);
   const [cheatSheetOpen, setCheatSheetOpen] = useState(false);
 
+  const t = getTranslations(language);
+  const activeRole: UserRole = user?.role ?? guestRole;
+
   // Sync theme on <html>
   useEffect(() => {
     const root = document.documentElement;
@@ -109,6 +134,25 @@ export default function App() {
     }
     saveTheme(theme);
   }, [theme]);
+
+  // Sync language on <html> and persist
+  useEffect(() => {
+    document.documentElement.lang = language === 'zh' ? 'zh-CN' : language;
+    saveLanguage(language);
+  }, [language]);
+
+  // Keep maxReachedOrder updated cleanly as user moves forward (0..4)
+  useEffect(() => {
+    if (screen === 'screen1' || screen === 'screen2') {
+      setMaxReachedOrder((prev) => Math.max(prev, 0));
+    } else if (screen === 'screen3') {
+      setMaxReachedOrder((prev) => Math.max(prev, 1));
+    } else if (screen === 'screen4') {
+      setMaxReachedOrder((prev) => Math.max(prev, workspaceMode === 'quiz' ? 3 : 2));
+    } else if (screen === 'screen5') {
+      setMaxReachedOrder((prev) => Math.max(prev, 4));
+    }
+  }, [screen, workspaceMode]);
 
   // Detect in-app webviews and support ?autostart=1 for automated testing
   useEffect(() => {
@@ -121,6 +165,7 @@ export default function App() {
     if (params.get('autostart') === '1') {
       const sample = SAMPLE_DECKS[0];
       const session = createSessionFromDeck(sample, {
+        language: loadLanguage(),
         learningStyleInput: 'Visual / Diagram',
         preferredStyle: 'Visual',
         subjectCategory: sample.subjectCategory,
@@ -131,11 +176,47 @@ export default function App() {
       saveSession(session);
       setHistorySummaries(getSessionHistorySummaries());
       setScreen('screen4');
+      setWorkspaceMode('study');
+      setMaxReachedOrder(2);
     }
   }, []);
 
   const handleToggleTheme = () => {
     setTheme((prev) => (prev === 'dark' ? 'paper' : 'dark'));
+  };
+
+  const handleUnlockUser = (nextUser: DemoUser) => {
+    setUser(nextUser);
+    setGuestRole(nextUser.role);
+    saveDemoUser(nextUser);
+    setScreen(returnScreen === 'screen0' ? 'screen1' : returnScreen);
+  };
+
+  const handleSwitchRole = (role: UserRole) => {
+    setGuestRole(role);
+    if (user) {
+      const updated: DemoUser = { ...user, role };
+      setUser(updated);
+      saveDemoUser(updated);
+    }
+    if (role === 'student' && screen === 'screen0') {
+      setScreen('screen1');
+    }
+  };
+
+  const handleOpenAuth = () => {
+    if (screen !== 'screen0') {
+      setReturnScreen(screen);
+    }
+    setScreen('screen0');
+  };
+
+  const handleSignOut = () => {
+    setUser(null);
+    saveDemoUser(null);
+    if (screen === 'screen0') {
+      setScreen('screen1');
+    }
   };
 
   const handleUpdateSession = (
@@ -154,6 +235,7 @@ export default function App() {
 
   const handleLaunchSampleDeck = (deck: Deck) => {
     const session = createSessionFromDeck(deck, {
+      language,
       learningStyleInput: learningStyleInput || preferredStyle,
       preferredStyle,
       subjectCategory: deck.subjectCategory,
@@ -161,19 +243,21 @@ export default function App() {
       pacingMode,
     });
     handleUpdateSession(session);
+    setWorkspaceMode('study');
     setScreen('screen4');
   };
 
   const handleResumeSession = () => {
     if (!resumeCandidate) return;
     setActiveSession(resumeCandidate);
+    setWorkspaceMode('study');
     setScreen(resumeCandidate.isFinished ? 'screen5' : 'screen4');
   };
 
   const handleGenerateCustomDeck = async () => {
     setGenerateError(null);
     if (!subtopic.trim() && !kisiKisi.trim() && !materi.trim()) {
-      setGenerateError('Enter a subtopic, kisi-kisi, or study notes to continue.');
+      setGenerateError(t.screen3.validationEmpty);
       return;
     }
 
@@ -192,12 +276,14 @@ export default function App() {
           pacingMode,
           kisiKisi,
           materi,
+          language,
         },
         setStatusNotice,
         controller.signal
       );
 
       const session = createSessionFromDeck(generatedDeck, {
+        language,
         learningStyleInput: learningStyleInput || preferredStyle,
         preferredStyle,
         subjectCategory,
@@ -205,6 +291,7 @@ export default function App() {
         pacingMode,
       });
       handleUpdateSession(session);
+      setWorkspaceMode('study');
       setScreen('screen4');
     } catch (err) {
       setGenerateError(
@@ -237,6 +324,7 @@ export default function App() {
     if (weakDeck.rounds.length === 0) return;
 
     const drillSession = createSessionFromDeck(weakDeck, {
+      language,
       learningStyleInput: activeSession.learningStyleInput,
       preferredStyle: activeSession.preferredStyle,
       subjectCategory: activeSession.subjectCategory,
@@ -245,6 +333,7 @@ export default function App() {
       isWeakDrill: true,
     });
     handleUpdateSession(drillSession);
+    setWorkspaceMode('study');
     setScreen('screen4');
   };
 
@@ -253,11 +342,57 @@ export default function App() {
     const found = records.find((s) => s.id === sessionId);
     if (found) {
       setActiveSession(found);
+      setWorkspaceMode('study');
       setScreen(found.isFinished ? 'screen5' : 'screen4');
     }
   };
 
-  const isWorkspaceActive = screen === 'screen4' && activeSession !== null;
+  const handlePreviewTeacherPack = (pack: TeacherMaterialPack) => {
+    setGuestRole('student');
+    if (user) {
+      const updatedUser: DemoUser = { ...user, role: 'student' };
+      setUser(updatedUser);
+      saveDemoUser(updatedUser);
+    }
+
+    setSubjectCategory(pack.subject);
+    setCustomSubject(pack.subject);
+    setSubtopic(pack.topic);
+    setKisiKisi(pack.learningObjectives.map((o, i) => `${i + 1}. ${o}`).join('\n'));
+    setMateri(pack.bahanMateri);
+    setMaxReachedOrder((prev) => Math.max(prev, 1));
+    setScreen('screen3');
+  };
+
+  const handleSelectStepperStage = (stage: ProcessStageId) => {
+    if (stage === 'stylePace') {
+      setScreen('screen1');
+    } else if (stage === 'topicNotes') {
+      setScreen('screen3');
+    } else if (stage === 'studySteps' && activeSession) {
+      setWorkspaceMode('study');
+      setScreen('screen4');
+    } else if (stage === 'quiz' && activeSession) {
+      setWorkspaceMode('quiz');
+      setScreen('screen4');
+    } else if (stage === 'wrapUp' && activeSession) {
+      setScreen('screen5');
+    }
+  };
+
+  const activeStage: ProcessStageId =
+    screen === 'screen1' || screen === 'screen2' || screen === 'screen0'
+      ? 'stylePace'
+      : screen === 'screen3'
+        ? 'topicNotes'
+        : screen === 'screen4'
+          ? workspaceMode === 'quiz'
+            ? 'quiz'
+            : 'studySteps'
+          : 'wrapUp';
+
+  const isStudentMode = activeRole === 'student' && screen !== 'screen0';
+  const isWorkspaceActive = isStudentMode && screen === 'screen4' && activeSession !== null;
   const progressPercent = activeSession
     ? Math.round(
         (activeSession.completedStepIds.length /
@@ -271,6 +406,13 @@ export default function App() {
       <TopUtilityBar
         theme={theme}
         onToggleTheme={handleToggleTheme}
+        language={language}
+        onChangeLanguage={setLanguage}
+        user={user}
+        activeRole={activeRole}
+        onSwitchRole={handleSwitchRole}
+        onOpenAuth={handleOpenAuth}
+        onSignOut={handleSignOut}
         isWorkspaceActive={isWorkspaceActive}
         progressPercent={progressPercent}
         onOpenJumpDrawer={() => setJumpOpen(true)}
@@ -282,10 +424,49 @@ export default function App() {
         }}
         statusNotice={statusNotice}
         inAppWarning={inAppWarning}
+        showStepper={isStudentMode}
+        activeStage={activeStage}
+        maxReachedOrder={maxReachedOrder}
+        hasActiveSession={activeSession !== null}
+        isSessionFinished={Boolean(activeSession?.isFinished)}
+        isOnStep2={screen === 'screen2'}
+        onSelectStage={handleSelectStepperStage}
       />
 
-      {screen === 'screen1' && (
+      {/* Optional Visual Sign-In / Sign-Up View (accessible from header, not a study step) */}
+      {screen === 'screen0' && (
+        <Screen0Auth
+          language={language}
+          currentUser={user}
+          hasActiveSession={activeSession !== null}
+          onUnlock={handleUnlockUser}
+          onReturnToSession={() => {
+            if (activeRole === 'teacher') {
+              setScreen('screen1');
+            } else if (returnScreen !== 'screen0') {
+              setScreen(returnScreen);
+            } else if (activeSession) {
+              setScreen(activeSession.isFinished ? 'screen5' : 'screen4');
+            } else {
+              setScreen('screen1');
+            }
+          }}
+        />
+      )}
+
+      {/* Teacher Mode Workspace */}
+      {screen !== 'screen0' && activeRole === 'teacher' && (
+        <TeacherStudio
+          language={language}
+          onStatusNotice={setStatusNotice}
+          onPreviewInStudentMode={handlePreviewTeacherPack}
+        />
+      )}
+
+      {/* Student Mode Linear Workspace (starts directly at How do you learn?) */}
+      {isStudentMode && screen === 'screen1' && (
         <Screen1LearningStyle
+          language={language}
           learningStyleInput={learningStyleInput}
           preferredStyle={preferredStyle}
           onChangeInput={setLearningStyleInput}
@@ -296,13 +477,18 @@ export default function App() {
           onStart={() => setScreen('screen2')}
           resumeSession={resumeCandidate}
           onResumeSession={handleResumeSession}
+          hasActiveSession={activeSession !== null}
+          onReturnToSession={() =>
+            setScreen(activeSession?.isFinished ? 'screen5' : 'screen4')
+          }
           sampleDecks={SAMPLE_DECKS}
           onLaunchSampleDeck={handleLaunchSampleDeck}
         />
       )}
 
-      {screen === 'screen2' && (
+      {isStudentMode && screen === 'screen2' && (
         <Screen2SubjectDuration
+          language={language}
           subjectCategory={subjectCategory}
           customSubject={customSubject}
           pacingMode={pacingMode}
@@ -311,17 +497,28 @@ export default function App() {
           onSelectPacing={setPacingMode}
           onBack={() => setScreen('screen1')}
           onContinue={() => setScreen('screen3')}
+          hasActiveSession={activeSession !== null}
+          onReturnToSession={() =>
+            setScreen(activeSession?.isFinished ? 'screen5' : 'screen4')
+          }
         />
       )}
 
-      {screen === 'screen3' && (
+      {isStudentMode && screen === 'screen3' && (
         <Screen3TopicMateri
+          language={language}
           subjectCategory={subjectCategory}
           subtopic={subtopic}
           kisiKisi={kisiKisi}
           materi={materi}
           isGenerating={isGenerating}
           errorMessage={generateError}
+          onChangeSubject={(subj) => {
+            setSubjectCategory(subj);
+            if (!['IPA', 'IPS', 'Bahasa', 'Matematika'].includes(subj)) {
+              setCustomSubject(subj);
+            }
+          }}
           onChangeSubtopic={setSubtopic}
           onChangeKisiKisi={setKisiKisi}
           onChangeMateri={setMateri}
@@ -329,12 +526,19 @@ export default function App() {
           onGenerate={handleGenerateCustomDeck}
           onCancelGenerate={handleCancelGenerate}
           onStatusNotice={setStatusNotice}
+          hasActiveSession={activeSession !== null}
+          onReturnToSession={() =>
+            setScreen(activeSession?.isFinished ? 'screen5' : 'screen4')
+          }
         />
       )}
 
-      {screen === 'screen4' && activeSession && (
+      {isStudentMode && screen === 'screen4' && activeSession && (
         <Screen4Workspace
+          language={language}
           session={activeSession}
+          workspaceMode={workspaceMode}
+          onChangeWorkspaceMode={setWorkspaceMode}
           historySummaries={historySummaries}
           onUpdateSession={handleUpdateSession}
           onSelectHistorySession={handleSelectHistorySession}
@@ -343,8 +547,9 @@ export default function App() {
         />
       )}
 
-      {screen === 'screen5' && activeSession && (
+      {isStudentMode && screen === 'screen5' && activeSession && (
         <Screen5WrapUp
+          language={language}
           session={activeSession}
           onDrillWeakSteps={handleDrillWeakSteps}
           onOpenCheatSheet={() => setCheatSheetOpen(true)}
@@ -358,6 +563,7 @@ export default function App() {
       {activeSession && (
         <>
           <ScratchpadDrawer
+            language={language}
             isOpen={scratchpadOpen}
             onClose={() => setScratchpadOpen(false)}
             scratchpad={activeSession.scratchpad}
@@ -371,6 +577,7 @@ export default function App() {
           />
 
           <JumpToStepDrawer
+            language={language}
             isOpen={jumpOpen}
             onClose={() => setJumpOpen(false)}
             deck={activeSession.deck}
@@ -379,17 +586,20 @@ export default function App() {
             currentStepIndex={activeSession.currentStepIndex}
             outcomes={activeSession.outcomes}
             completedStepIds={activeSession.completedStepIds}
-            onJump={(rIdx, sIdx) =>
+            onJump={(rIdx, sIdx) => {
               handleUpdateSession((prev) => ({
                 ...prev,
                 currentRoundIndex: rIdx,
                 currentStepIndex: sIdx,
                 updatedAt: Date.now(),
-              }))
-            }
+              }));
+              setWorkspaceMode('study');
+              setScreen('screen4');
+            }}
           />
 
           <CheatSheetModal
+            language={language}
             isOpen={cheatSheetOpen}
             onClose={() => setCheatSheetOpen(false)}
             session={activeSession}

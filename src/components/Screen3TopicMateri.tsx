@@ -1,16 +1,29 @@
 import React, { useRef, useState } from 'react';
-import { ArrowLeft, ArrowRight, FileUp, Loader2, Search, Sparkles } from 'lucide-react';
-import { cleanRawNotes } from '../utils/studyLogic';
+import {
+  ArrowLeft,
+  ArrowRight,
+  ChevronDown,
+  ChevronUp,
+  ClipboardPaste,
+  FileUp,
+  Loader2,
+  Search,
+  Sparkles,
+} from 'lucide-react';
+import { cleanRawNotes, decodeTeacherAssignmentCode } from '../utils/studyLogic';
 import { extractMediaText, StatusCallback } from '../utils/apiClient';
-import { SubjectCategory } from '../types/study';
+import { AppLanguage, SubjectCategory } from '../types/study';
+import { getTranslations } from '../i18n/translations';
 
 interface Screen3TopicMateriProps {
+  language: AppLanguage;
   subjectCategory: SubjectCategory;
   subtopic: string;
   kisiKisi: string;
   materi: string;
   isGenerating: boolean;
   errorMessage: string | null;
+  onChangeSubject?: (subject: SubjectCategory) => void;
   onChangeSubtopic: (val: string) => void;
   onChangeKisiKisi: (val: string) => void;
   onChangeMateri: (val: string) => void;
@@ -18,6 +31,8 @@ interface Screen3TopicMateriProps {
   onGenerate: () => void;
   onCancelGenerate: () => void;
   onStatusNotice: StatusCallback;
+  hasActiveSession?: boolean;
+  onReturnToSession?: () => void;
 }
 
 const MAX_PDF_BYTES = 3 * 1024 * 1024;
@@ -93,12 +108,14 @@ async function compressImageForUpload(
 }
 
 export const Screen3TopicMateri: React.FC<Screen3TopicMateriProps> = ({
+  language,
   subjectCategory,
   subtopic,
   kisiKisi,
   materi,
   isGenerating,
   errorMessage,
+  onChangeSubject,
   onChangeSubtopic,
   onChangeKisiKisi,
   onChangeMateri,
@@ -106,11 +123,41 @@ export const Screen3TopicMateri: React.FC<Screen3TopicMateriProps> = ({
   onGenerate,
   onCancelGenerate,
   onStatusNotice,
+  hasActiveSession,
+  onReturnToSession,
 }) => {
+  const t = getTranslations(language);
   const [extractingField, setExtractingField] = useState<'kisi-kisi' | 'materi' | null>(null);
   const [localError, setLocalError] = useState<string | null>(null);
+  const [assignmentOpen, setAssignmentOpen] = useState(false);
+  const [assignmentRaw, setAssignmentRaw] = useState('');
+  const [assignmentStatus, setAssignmentStatus] = useState<string | null>(null);
   const kisiFileRef = useRef<HTMLInputElement>(null);
   const materiFileRef = useRef<HTMLInputElement>(null);
+
+  const handleLoadAssignment = () => {
+    const trimmed = assignmentRaw.trim();
+    if (!trimmed) return;
+    const decoded = decodeTeacherAssignmentCode(trimmed);
+    if (decoded) {
+      if (decoded.subject && onChangeSubject) {
+        onChangeSubject(decoded.subject);
+      }
+      if (decoded.topic) {
+        onChangeSubtopic(decoded.topic);
+      }
+      if (decoded.kisiKisi) {
+        onChangeKisiKisi(decoded.kisiKisi);
+      }
+      if (decoded.materi) {
+        onChangeMateri(decoded.materi);
+      }
+      setAssignmentStatus(t.screen3.assignmentApplied);
+    } else {
+      onChangeMateri(materi ? `${materi}\n\n${trimmed}` : trimmed);
+      setAssignmentStatus(t.screen3.assignmentInvalid);
+    }
+  };
 
   const handleFileUpload = async (
     file: File | undefined,
@@ -124,7 +171,6 @@ export const Screen3TopicMateri: React.FC<Screen3TopicMateriProps> = ({
       const mime = inferMimeType(file);
       const lowerName = file.name.toLowerCase();
 
-      // Instant client-side read for plain text / markdown notes
       if (
         mime.startsWith('text/') ||
         lowerName.endsWith('.txt') ||
@@ -179,6 +225,7 @@ export const Screen3TopicMateri: React.FC<Screen3TopicMateriProps> = ({
           mimeType: uploadMime,
           base64Data,
           targetField,
+          language,
         },
         onStatusNotice
       );
@@ -224,32 +271,98 @@ export const Screen3TopicMateri: React.FC<Screen3TopicMateriProps> = ({
               : `${subjectCategory}: Core Concepts`;
 
   return (
-    <main className="min-h-[calc(100vh-3.5rem)] px-4 sm:px-8 py-8 max-w-4xl mx-auto">
+    <main className="min-h-[calc(100vh-5.5rem)] px-4 sm:px-8 py-8 max-w-4xl mx-auto">
       <form onSubmit={handleSubmit} className="space-y-6">
+        {hasActiveSession && onReturnToSession ? (
+          <div className="flex justify-end">
+            <button
+              type="button"
+              onClick={onReturnToSession}
+              className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold border border-[var(--accent-primary)] text-[var(--accent-primary)] bg-[var(--bg-surface)] hover:bg-[var(--bg-elevated)] rounded-[2px] cursor-pointer"
+            >
+              <span>{t.common.returnToSession}</span>
+              <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+            </button>
+          </div>
+        ) : null}
+
         <div className="text-center space-y-1.5">
           <div className="font-mono text-xs text-[var(--text-muted)] tabular-nums">
-            Step 3 of 3
+            {t.screen3.stepTag}
           </div>
           <h1 className="font-display text-3xl sm:text-4xl font-bold text-[var(--text-primary)] [text-wrap:balance]">
             {subjectCategory}
           </h1>
-          <p className="text-xs text-[var(--text-muted)]">
-            Add your topic, exam grid (kisi-kisi), and study notes (materi).
-          </p>
+          <p className="text-xs text-[var(--text-muted)]">{t.screen3.subtitle}</p>
         </div>
+
+        {/* Teacher Assignment Code / Text Import Box */}
+        <section className="border border-[var(--border-hairline)] bg-[var(--bg-surface)] rounded-[2px]">
+          <button
+            type="button"
+            onClick={() => setAssignmentOpen((v) => !v)}
+            aria-expanded={assignmentOpen}
+            className="w-full px-4 py-3 flex items-center justify-between gap-3 text-left hover:bg-[var(--bg-elevated)] transition-colors cursor-pointer"
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <ClipboardPaste className="w-4 h-4 text-[var(--accent-primary)] shrink-0" aria-hidden="true" />
+              <span className="font-display text-xs sm:text-sm font-semibold text-[var(--text-primary)]">
+                {t.screen3.assignmentBoxTitle}
+              </span>
+            </div>
+            {assignmentOpen ? (
+              <ChevronUp className="w-4 h-4 text-[var(--text-muted)] shrink-0" />
+            ) : (
+              <ChevronDown className="w-4 h-4 text-[var(--text-muted)] shrink-0" />
+            )}
+          </button>
+
+          {assignmentOpen && (
+            <div className="px-4 pb-4 pt-2 border-t border-[var(--border-hairline)] space-y-2.5 bg-[var(--bg-canvas)]">
+              <p className="text-xs text-[var(--text-muted)]">{t.screen3.assignmentBoxDesc}</p>
+              <textarea
+                rows={3}
+                value={assignmentRaw}
+                onChange={(e) => {
+                  setAssignmentRaw(e.target.value);
+                  setAssignmentStatus(null);
+                }}
+                placeholder={t.screen3.assignmentPlaceholder}
+                className="w-full p-2.5 text-xs font-mono bg-[var(--bg-surface)] border border-[var(--border-hairline)] rounded-[2px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--accent-primary)] resize-y"
+              />
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                {assignmentStatus ? (
+                  <span className="text-xs text-[var(--accent-pass)] font-medium">
+                    {assignmentStatus}
+                  </span>
+                ) : (
+                  <span />
+                )}
+                <button
+                  type="button"
+                  disabled={!assignmentRaw.trim()}
+                  onClick={handleLoadAssignment}
+                  className="px-3.5 py-2 text-xs font-semibold bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] text-white rounded-[2px] disabled:opacity-50 cursor-pointer"
+                >
+                  {t.screen3.applyAssignment}
+                </button>
+              </div>
+            </div>
+          )}
+        </section>
 
         <div className="border border-[var(--border-hairline)] bg-[var(--bg-surface)] rounded-[2px]">
           <div className="p-4 border-b border-[var(--border-hairline)] flex items-center gap-3">
             <Search className="w-4 h-4 text-[var(--text-muted)] shrink-0" aria-hidden="true" />
             <label htmlFor="subtopic-input" className="sr-only">
-              Specific subtopic
+              {subjectCategory}
             </label>
             <input
               id="subtopic-input"
               type="text"
               value={subtopic}
               onChange={(e) => onChangeSubtopic(e.target.value)}
-              placeholder={`Example: ${subtopicExample}`}
+              placeholder={`${t.screen3.subtopicPlaceholderPrefix} ${subtopicExample}`}
               className="w-full bg-transparent text-base font-medium text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
             />
           </div>
@@ -260,7 +373,7 @@ export const Screen3TopicMateri: React.FC<Screen3TopicMateriProps> = ({
                 htmlFor="kisi-kisi-textarea"
                 className="font-display text-sm font-semibold text-[var(--text-primary)]"
               >
-                What Will Be Tested (Kisi-Kisi / Syllabus)
+                {t.screen3.kisiLabel}
               </label>
 
               <div className="flex items-center gap-2">
@@ -289,7 +402,9 @@ export const Screen3TopicMateri: React.FC<Screen3TopicMateriProps> = ({
                     <FileUp className="w-3.5 h-3.5" aria-hidden="true" />
                   )}
                   <span>
-                    {extractingField === 'kisi-kisi' ? 'Reading File...' : 'Upload Image / PDF'}
+                    {extractingField === 'kisi-kisi'
+                      ? t.screen3.readingFile
+                      : t.screen3.uploadFile}
                   </span>
                 </button>
               </div>
@@ -300,7 +415,7 @@ export const Screen3TopicMateri: React.FC<Screen3TopicMateriProps> = ({
               rows={3}
               value={kisiKisi}
               onChange={(e) => onChangeKisiKisi(e.target.value)}
-              placeholder="Optional: Paste exam grid / learning outcomes (e.g., 1. Membedakan sel prokariotik & eukariotik, 2. Menjelaskan siklus litik & lisogenik)..."
+              placeholder={t.screen3.kisiPlaceholder}
               className="w-full p-3 text-sm bg-[var(--bg-canvas)] border border-[var(--border-hairline)] rounded-[2px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--accent-primary)] resize-y"
             />
           </div>
@@ -311,7 +426,7 @@ export const Screen3TopicMateri: React.FC<Screen3TopicMateriProps> = ({
                 htmlFor="materi-textarea"
                 className="font-display text-sm font-semibold text-[var(--text-primary)]"
               >
-                Your Notes (Materi / Slides)
+                {t.screen3.materiLabel}
               </label>
 
               <div className="flex items-center gap-2">
@@ -322,7 +437,7 @@ export const Screen3TopicMateri: React.FC<Screen3TopicMateriProps> = ({
                   className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium border border-[var(--border-hairline)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-elevated)] text-[var(--text-primary)] rounded-[2px] transition-colors cursor-pointer disabled:opacity-40"
                 >
                   <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>Clean Text</span>
+                  <span>{t.screen3.cleanText}</span>
                 </button>
 
                 <input
@@ -350,7 +465,9 @@ export const Screen3TopicMateri: React.FC<Screen3TopicMateriProps> = ({
                     <FileUp className="w-3.5 h-3.5" aria-hidden="true" />
                   )}
                   <span>
-                    {extractingField === 'materi' ? 'Reading File...' : 'Upload Image / PDF'}
+                    {extractingField === 'materi'
+                      ? t.screen3.readingFile
+                      : t.screen3.uploadFile}
                   </span>
                 </button>
               </div>
@@ -361,7 +478,7 @@ export const Screen3TopicMateri: React.FC<Screen3TopicMateriProps> = ({
               rows={5}
               value={materi}
               onChange={(e) => onChangeMateri(e.target.value)}
-              placeholder="Paste raw lecture notes or PDF slides here (or leave blank to generate core material directly from your topic & kisi-kisi)..."
+              placeholder={t.screen3.materiPlaceholder}
               className="w-full p-3 text-sm bg-[var(--bg-canvas)] border border-[var(--border-hairline)] rounded-[2px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--accent-primary)] resize-y"
             />
           </div>
@@ -384,7 +501,7 @@ export const Screen3TopicMateri: React.FC<Screen3TopicMateriProps> = ({
             className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-medium border border-[var(--border-hairline)] bg-[var(--bg-surface)] hover:bg-[var(--bg-elevated)] text-[var(--text-primary)] rounded-[2px] transition-colors cursor-pointer disabled:opacity-50"
           >
             <ArrowLeft className="w-4 h-4" aria-hidden="true" />
-            <span>Back</span>
+            <span>{t.common.back}</span>
           </button>
 
           <div className="flex items-center gap-2">
@@ -394,7 +511,7 @@ export const Screen3TopicMateri: React.FC<Screen3TopicMateriProps> = ({
                 onClick={onCancelGenerate}
                 className="px-4 py-2.5 text-sm font-medium border border-[var(--border-hairline)] bg-[var(--bg-surface)] hover:bg-[var(--bg-elevated)] text-[var(--text-primary)] rounded-[2px] transition-colors cursor-pointer"
               >
-                Cancel
+                {t.common.cancel}
               </button>
             )}
             <button
@@ -405,11 +522,11 @@ export const Screen3TopicMateri: React.FC<Screen3TopicMateriProps> = ({
               {isGenerating ? (
                 <>
                   <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
-                  <span>Building Step Grid...</span>
+                  <span>{t.screen3.buildingSteps}</span>
                 </>
               ) : (
                 <>
-                  <span>Generate Study Steps</span>
+                  <span>{t.screen3.generateSteps}</span>
                   <ArrowRight className="w-4 h-4" aria-hidden="true" />
                 </>
               )}

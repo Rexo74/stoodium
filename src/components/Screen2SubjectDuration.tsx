@@ -1,8 +1,10 @@
 import React from 'react';
 import { ArrowLeft, ArrowRight } from 'lucide-react';
-import { PacingMode, SubjectCategory } from '../types/study';
+import { AppLanguage, PacingMode, SubjectCategory } from '../types/study';
+import { getTranslations } from '../i18n/translations';
 
 interface Screen2SubjectDurationProps {
+  language: AppLanguage;
   subjectCategory: SubjectCategory;
   customSubject: string;
   pacingMode: PacingMode;
@@ -11,47 +13,12 @@ interface Screen2SubjectDurationProps {
   onSelectPacing: (mode: PacingMode) => void;
   onBack: () => void;
   onContinue: () => void;
+  hasActiveSession?: boolean;
+  onReturnToSession?: () => void;
 }
 
-const SUBJECTS: Array<{ id: SubjectCategory; title: string; subtitle: string }> = [
-  { id: 'IPA', title: 'IPA', subtitle: 'Biology, Physics, Chemistry' },
-  { id: 'IPS', title: 'IPS', subtitle: 'Economics, History, Geography' },
-  { id: 'Bahasa', title: 'Bahasa', subtitle: 'Indonesian, English, Literature' },
-  { id: 'Matematika', title: 'Matematika', subtitle: 'Algebra, Calculus, Geometry' },
-];
-
-const MORE_SUBJECTS = ['Coding / CS', 'Sejarah', 'Akuntansi', 'Seni & Desain', 'Umum / All'];
-
-const PACING_MODES: Array<{
-  id: PacingMode;
-  title: string;
-  badge: string;
-  description: string;
-}> = [
-  {
-    id: 'sprint',
-    title: '10–15 min · Sprint',
-    badge: 'Focus / ADHD',
-    description:
-      '1 idea per card (max 50 words), hides upcoming steps, and triggers a 30s recall check every 3 steps.',
-  },
-  {
-    id: 'balanced',
-    title: '25 min · Balanced',
-    badge: 'Standard Session',
-    description:
-      'Core concept with bolded key terms and formulas, visual diagram, and one comprehension check.',
-  },
-  {
-    id: 'deep',
-    title: '45+ min · Deep Dive',
-    badge: 'Exam Mastery',
-    description:
-      'Full derivations, edge cases, multi-variable nuances, and high-frequency exam traps.',
-  },
-];
-
 export const Screen2SubjectDuration: React.FC<Screen2SubjectDurationProps> = ({
+  language,
   subjectCategory,
   customSubject,
   pacingMode,
@@ -60,28 +27,55 @@ export const Screen2SubjectDuration: React.FC<Screen2SubjectDurationProps> = ({
   onSelectPacing,
   onBack,
   onContinue,
+  hasActiveSession,
+  onReturnToSession,
 }) => {
+  const t = getTranslations(language);
   const isCustomActive = !['IPA', 'IPS', 'Bahasa', 'Matematika'].includes(subjectCategory);
 
+  const pacingList: Array<{
+    id: PacingMode;
+    title: string;
+    badge: string;
+    description: string;
+  }> = [
+    { id: 'sprint', ...t.screen2.pacing.sprint },
+    { id: 'balanced', ...t.screen2.pacing.balanced },
+    { id: 'deep', ...t.screen2.pacing.deep },
+  ];
+
   return (
-    <main className="min-h-[calc(100vh-3.25rem)] px-4 sm:px-8 py-8 max-w-4xl mx-auto flex flex-col justify-between">
+    <main className="min-h-[calc(100vh-5.5rem)] px-4 sm:px-8 py-8 max-w-4xl mx-auto flex flex-col justify-between">
       <div className="space-y-9 my-auto">
+        {hasActiveSession && onReturnToSession ? (
+          <div className="flex justify-end">
+            <button
+              type="button"
+              onClick={onReturnToSession}
+              className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold border border-[var(--accent-primary)] text-[var(--accent-primary)] bg-[var(--bg-surface)] hover:bg-[var(--bg-elevated)] rounded-[2px] cursor-pointer"
+            >
+              <span>{t.common.returnToSession}</span>
+              <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+            </button>
+          </div>
+        ) : null}
+
         <section className="space-y-5">
           <div className="text-center space-y-1.5">
             <div className="font-mono text-xs text-[var(--text-muted)] tabular-nums">
-              Step 2 of 3
+              {t.screen2.stepTag}
             </div>
             <h1 className="font-display text-3xl sm:text-4xl font-bold text-[var(--text-primary)] [text-wrap:balance]">
-              What will you learn?
+              {t.screen2.title}
             </h1>
           </div>
 
           <div
             className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 sm:gap-3"
             role="group"
-            aria-label="Subject category"
+            aria-label={t.screen2.title}
           >
-            {SUBJECTS.map((subj) => {
+            {t.screen2.subjects.map((subj) => {
               const active = subjectCategory === subj.id && !customSubject.trim();
               return (
                 <button
@@ -112,7 +106,7 @@ export const Screen2SubjectDuration: React.FC<Screen2SubjectDurationProps> = ({
 
           <div className="space-y-2.5">
             <div className="flex flex-wrap items-center justify-center gap-1.5">
-              {MORE_SUBJECTS.map((label) => {
+              {t.screen2.moreSubjects.map((label) => {
                 const active = customSubject === label;
                 return (
                   <button
@@ -139,7 +133,7 @@ export const Screen2SubjectDuration: React.FC<Screen2SubjectDurationProps> = ({
                 htmlFor="custom-subject-input"
                 className="text-xs font-medium text-[var(--text-muted)] shrink-0"
               >
-                Or any subject:
+                {t.screen2.orAnySubject}
               </label>
               <input
                 id="custom-subject-input"
@@ -153,7 +147,7 @@ export const Screen2SubjectDuration: React.FC<Screen2SubjectDurationProps> = ({
                     onSelectSubject('IPA');
                   }
                 }}
-                placeholder="e.g., Linear Algebra, Python, Constitutional Law, Kedokteran"
+                placeholder={t.screen2.customSubjectPlaceholder}
                 className={`flex-1 px-3 py-2 text-sm bg-[var(--bg-surface)] border rounded-[2px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--accent-primary)] ${
                   isCustomActive ? 'border-[var(--accent-primary)]' : 'border-[var(--border-hairline)]'
                 }`}
@@ -164,15 +158,15 @@ export const Screen2SubjectDuration: React.FC<Screen2SubjectDurationProps> = ({
 
         <section className="space-y-4 pt-6 border-t border-[var(--border-hairline)]">
           <h2 className="font-display text-2xl sm:text-3xl font-bold text-[var(--text-primary)] text-center">
-            How long?
+            {t.screen2.howLongTitle}
           </h2>
 
           <div
             className="grid grid-cols-1 sm:grid-cols-3 gap-3"
             role="radiogroup"
-            aria-label="Study duration and pacing"
+            aria-label={t.screen2.howLongTitle}
           >
-            {PACING_MODES.map((mode) => {
+            {pacingList.map((mode) => {
               const active = pacingMode === mode.id;
               return (
                 <button
@@ -203,7 +197,7 @@ export const Screen2SubjectDuration: React.FC<Screen2SubjectDurationProps> = ({
                       active ? 'text-[var(--accent-primary)]' : 'text-[var(--text-muted)]'
                     }`}
                   >
-                    {active ? 'Selected' : 'Select mode'}
+                    {active ? t.screen2.selected : t.screen2.selectMode}
                   </div>
                 </button>
               );
@@ -219,7 +213,7 @@ export const Screen2SubjectDuration: React.FC<Screen2SubjectDurationProps> = ({
           className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-medium border border-[var(--border-hairline)] bg-[var(--bg-surface)] hover:bg-[var(--bg-elevated)] text-[var(--text-primary)] rounded-[2px] transition-colors cursor-pointer"
         >
           <ArrowLeft className="w-4 h-4" aria-hidden="true" />
-          <span>Back</span>
+          <span>{t.common.back}</span>
         </button>
 
         <button
@@ -227,7 +221,7 @@ export const Screen2SubjectDuration: React.FC<Screen2SubjectDurationProps> = ({
           onClick={onContinue}
           className="inline-flex items-center gap-2 px-6 py-2.5 text-sm font-semibold bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] text-white rounded-[2px] transition-colors cursor-pointer"
         >
-          <span>Next</span>
+          <span>{t.common.next}</span>
           <ArrowRight className="w-4 h-4" aria-hidden="true" />
         </button>
       </div>

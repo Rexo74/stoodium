@@ -1,4 +1,11 @@
-import { Deck, LearningStyle, PacingMode, StudyStep, TutorMessage } from '../types/study';
+import {
+  AppLanguage,
+  Deck,
+  LearningStyle,
+  PacingMode,
+  StudyStep,
+  TutorMessage,
+} from '../types/study';
 
 export type StatusCallback = (message: string | null) => void;
 
@@ -138,7 +145,12 @@ async function postWithRetry<T>(
 }
 
 export async function extractMediaText(
-  params: { mimeType: string; base64Data: string; targetField: 'kisi-kisi' | 'materi' },
+  params: {
+    mimeType: string;
+    base64Data: string;
+    targetField: 'kisi-kisi' | 'materi';
+    language: AppLanguage;
+  },
   onStatus?: StatusCallback
 ): Promise<string> {
   const data = await postWithRetry<{ text: string }>(
@@ -159,6 +171,7 @@ export async function generateStudyDeck(
     pacingMode: PacingMode;
     kisiKisi: string;
     materi: string;
+    language: AppLanguage;
   },
   onStatus?: StatusCallback,
   signal?: AbortSignal
@@ -173,12 +186,42 @@ export async function generateStudyDeck(
   return data.deck;
 }
 
+export interface GeneratedTeacherMaterialResponse {
+  bahanMateri: string;
+  learningObjectives: string[];
+  quizIdeas: Array<{
+    question: string;
+    options: string[];
+    correctIndex: number;
+    explanation: string;
+  }>;
+  assignmentPrompt: string;
+}
+
+export async function generateTeacherMaterial(
+  params: {
+    subject: string;
+    gradeLevel: string;
+    topic: string;
+    language: AppLanguage;
+  },
+  onStatus?: StatusCallback
+): Promise<GeneratedTeacherMaterialResponse> {
+  return postWithRetry<GeneratedTeacherMaterialResponse>(
+    '/api/teacher/generate',
+    params,
+    onStatus,
+    55000
+  );
+}
+
 export async function transformStudyStep(
   params: {
     step: StudyStep;
     action: 'switch_style' | 'split' | 'shorten';
     targetStyle?: LearningStyle;
     detectedLanguage?: string;
+    language: AppLanguage;
   },
   onStatus?: StatusCallback
 ): Promise<{ step?: StudyStep; steps?: StudyStep[] }> {
@@ -196,6 +239,7 @@ export async function generateStepPhoto(
     kisiKisiTarget: string;
     visualOverview: string;
     subjectCategory: string;
+    language: AppLanguage;
   },
   onStatus?: StatusCallback
 ): Promise<string> {
@@ -219,6 +263,7 @@ export async function askSideTutor(
     userMessage: string;
     expand?: boolean;
     history: TutorMessage[];
+    language: AppLanguage;
   },
   onStatus?: StatusCallback
 ): Promise<string> {

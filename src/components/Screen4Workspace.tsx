@@ -1,26 +1,35 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
   BookOpen,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Edit3,
   History as HistoryIcon,
   ImagePlus,
   Layers,
   Loader2,
+  MessageSquarePlus,
   Minimize2,
+  PanelLeft,
   Plus,
   RefreshCw,
   Scissors,
   Send,
+  Sparkles,
   Timer,
+  Trash2,
   X,
   XCircle,
 } from 'lucide-react';
 import {
+  AppLanguage,
+  ChatThread,
   LearningStyle,
+  QuizQuestionOutcome,
   SessionHistorySummary,
   StudySession,
   StudyStep,
@@ -33,16 +42,23 @@ import {
   getTotalStepsCount,
   isSprintRapidRecallStep,
 } from '../utils/studyLogic';
+import { getQuizQuestionsForStep } from '../data/sampleStepQuizzes';
 import {
   askSideTutor,
   generateStepPhoto,
   StatusCallback,
   transformStudyStep,
 } from '../utils/apiClient';
+import { loadChatThreads, saveChatThreads } from '../utils/storage';
+import { getTranslations } from '../i18n/translations';
+import { getProximityColor } from './ProcessStepper';
 import { RichText } from './RichText';
 
 interface Screen4WorkspaceProps {
+  language: AppLanguage;
   session: StudySession;
+  workspaceMode: 'study' | 'quiz';
+  onChangeWorkspaceMode: (mode: 'study' | 'quiz') => void;
   historySummaries: SessionHistorySummary[];
   onUpdateSession: (
     updated: StudySession | ((prev: StudySession) => StudySession)
@@ -55,13 +71,17 @@ interface Screen4WorkspaceProps {
 const STYLE_CYCLE: LearningStyle[] = ['Hands-On', 'Visual', 'Analogy', 'Exam Drill'];
 
 export const Screen4Workspace: React.FC<Screen4WorkspaceProps> = ({
+  language,
   session,
+  workspaceMode,
+  onChangeWorkspaceMode,
   historySummaries,
   onUpdateSession,
   onSelectHistorySession,
   onFinishSession,
   onStatusNotice,
 }) => {
+  const t = getTranslations(language);
   const { deck, currentRoundIndex, currentStepIndex, outcomes, completedStepIds, pacingMode } =
     session;
 
@@ -74,9 +94,18 @@ export const Screen4Workspace: React.FC<Screen4WorkspaceProps> = ({
   const [isGeneratingImage, setIsGeneratingImage] = useState(false);
   const [imageError, setImageError] = useState<string | null>(null);
 
+  // Tutor & Persistent Chat Threads
   const [tutorInput, setTutorInput] = useState('');
   const [isTutorLoading, setIsTutorLoading] = useState(false);
   const [tutorError, setTutorError] = useState<string | null>(null);
+  const [chatThreads, setChatThreads] = useState<ChatThread[]>(() => loadChatThreads());
+  const [activeThreadId, setActiveThreadId] = useState<string | null>(() => {
+    const existing = loadChatThreads();
+    return existing[0]?.id ?? null;
+  });
+  const [chatHistoryOpen, setChatHistoryOpen] = useState(false);
+  const [renamingThreadId, setRenamingThreadId] = useState<string | null>(null);
+  const [renameValue, setRenameValue] = useState('');
 
   // Mobile drawers
   const [mobileHistoryOpen, setMobileHistoryOpen] = useState(false);
@@ -102,6 +131,22 @@ export const Screen4Workspace: React.FC<Screen4WorkspaceProps> = ({
     }
   }, [currentStep?.id, isRapidRecall]);
 
+  // Auto-select existing thread for the current step if available
+  useEffect(() => {
+    if (!currentStep) return;
+    const match = chatThreads.find((th) => th.stepId === currentStep.id);
+    if (match) {
+      setActiveThreadId(match.id);
+    } else {
+      setActiveThreadId((prev) => {
+        // Keep a thread if it has messages or belongs to this step; otherwise detach cleanly
+        const current = chatThreads.find((th) => th.id === prev);
+        if (current && current.messages.length === 0 && !current.stepId) return prev;
+        return null;
+      });
+    }
+  }, [currentStep?.id]);
+
   useEffect(() => {
     if (!recallRunning || recallSeconds <= 0) return;
     const timer = window.setInterval(() => {
@@ -116,6 +161,11 @@ export const Screen4Workspace: React.FC<Screen4WorkspaceProps> = ({
     return () => window.clearInterval(timer);
   }, [recallRunning, recallSeconds]);
 
+  const quizQuestions = useMemo(() => {
+    if (!currentStep) return [];
+    return getQuizQuestionsForStep(currentStep);
+  }, [currentStep]);
+
   if (!currentRound || !currentStep) {
     return null;
   }
@@ -125,55 +175,174 @@ export const Screen4Workspace: React.FC<Screen4WorkspaceProps> = ({
     attempts: 0,
     selectedOptionIndex: null,
     latestWrongAnswer: null,
+    quizQuestionIndex: 0,
+    quizResults: {},
   };
 
+  const totalQuestions = Math.max(1, quizQuestions.length);
+  const currentQIndex = Math.min(
+    totalQuestions - 1,
+    Math.max(0, outcome.quizQuestionIndex ?? 0)
+  );
+  const activeQuestion = quizQuestions[currentQIndex] ?? quizQuestions[0];
+  const quizResults = outcome.quizResults ?? {};
+  const activeQResult: QuizQuestionOutcome = quizResults[currentQIndex] ?? {
+    attempts: 0,
+    selectedOptionIndex: null,
+    isCorrect: false,
+    hadWrongAttempt: false,
+    latestWrongAnswer: null,
+  };
+
+  const answeredCorrectCount = quizQuestions.filter((_, idx) => quizResults[idx]?.isCorrect).length;
   const isStepPassed =
-    outcome.status === 'passed_first_try' || outcome.status === 'needed_retry';
+    outcome.status === 'passed_first_try' ||
+    outcome.status === 'needed_retry' ||
+    answeredCorrectCount >= totalQuestions;
+
+  const quizProgressPercent = Math.round(((currentQIndex + 1) / totalQuestions) * 100);
+
   const nextTarget = getNextStepTarget(deck, currentRoundIndex, currentStepIndex);
   const prevTarget = getPrevStepTarget(deck, currentRoundIndex, currentStepIndex);
 
   const totalSteps = getTotalStepsCount(deck);
   const globalStepNum = getGlobalStepNumber(deck, currentRoundIndex, currentStepIndex);
 
-  const stepTutorMessages: TutorMessage[] = session.tutorHistory[currentStep.id] ?? [];
+  const activeThread = chatThreads.find((th) => th.id === activeThreadId) ?? null;
+  const activeMessages: TutorMessage[] = activeThread
+    ? activeThread.messages
+    : session.tutorHistory[currentStep.id] ?? [];
 
-  const handleSelectOption = (optionIdx: number) => {
-    if (isStepPassed) return;
+  // Periodic motivational micro-message selection
+  const motivationalBanner = (() => {
+    if (workspaceMode !== 'quiz') return null;
+    if (isStepPassed && activeQResult.isCorrect) {
+      const pool = t.motivational.stepCompleted;
+      return pool[(globalStepNum - 1) % pool.length];
+    }
+    if (activeQResult.isCorrect && activeQResult.hadWrongAttempt) {
+      const pool = t.motivational.recoveredFromWrong;
+      return pool[currentQIndex % pool.length];
+    }
+    if (currentQIndex === 2 && totalQuestions >= 5) {
+      const pool = t.motivational.quizHalfway;
+      return pool[(globalStepNum + currentQIndex) % pool.length];
+    }
+    return null;
+  })();
 
-    const isCorrect = optionIdx === currentStep.check.correctIndex;
+  const persistThreads = (updater: (prev: ChatThread[]) => ChatThread[]) => {
+    setChatThreads((prev) => {
+      const next = updater(prev);
+      saveChatThreads(next);
+      return next;
+    });
+  };
+
+  const handleCreateNewChat = () => {
+    const newThread: ChatThread = {
+      id: `chat-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      title: `${currentStep.headline}`.slice(0, 48) || t.tutor.untitledChat,
+      stepId: currentStep.id,
+      topicContext: `${deck.deckTitle} · ${currentStep.headline}`,
+      messages: [],
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    };
+    persistThreads((prev) => [newThread, ...prev]);
+    setActiveThreadId(newThread.id);
+    setChatHistoryOpen(false);
+  };
+
+  const handleDeleteThread = (threadId: string) => {
+    persistThreads((prev) => {
+      const filtered = prev.filter((th) => th.id !== threadId);
+      if (activeThreadId === threadId) {
+        setActiveThreadId(filtered[0]?.id ?? null);
+      }
+      return filtered;
+    });
+  };
+
+  const handleCommitRename = (threadId: string) => {
+    const trimmed = renameValue.trim();
+    if (trimmed) {
+      persistThreads((prev) =>
+        prev.map((th) => (th.id === threadId ? { ...th, title: trimmed } : th))
+      );
+    }
+    setRenamingThreadId(null);
+    setRenameValue('');
+  };
+
+  const handleSelectQuizOption = (optionIdx: number) => {
+    if (!activeQuestion || activeQResult.isCorrect) return;
+
+    const isCorrect = optionIdx === activeQuestion.correctIndex;
+    const chosenText = activeQuestion.options[optionIdx];
     const stepId = currentStep.id;
-    const chosenText = currentStep.check.options[optionIdx];
 
     onUpdateSession((prev) => {
-      const prevOutcome = prev.outcomes[stepId] ?? {
+      const prevStepOut = prev.outcomes[stepId] ?? {
         status: 'unattempted',
         attempts: 0,
         selectedOptionIndex: null,
         latestWrongAnswer: null,
+        quizQuestionIndex: 0,
+        quizResults: {},
       };
-      const prevAttempts = prevOutcome.attempts;
-      const nextAttempts = prevAttempts + 1;
+      const prevResults = prevStepOut.quizResults ?? {};
+      const prevQ = prevResults[currentQIndex] ?? {
+        attempts: 0,
+        selectedOptionIndex: null,
+        isCorrect: false,
+        hadWrongAttempt: false,
+        latestWrongAnswer: null,
+      };
 
-      const nextStatus = isCorrect
-        ? prevAttempts === 0
-          ? 'passed_first_try'
-          : 'needed_retry'
-        : prevOutcome.status;
+      const nextQ: QuizQuestionOutcome = {
+        attempts: prevQ.attempts + 1,
+        selectedOptionIndex: optionIdx,
+        isCorrect,
+        hadWrongAttempt: prevQ.hadWrongAttempt || !isCorrect,
+        latestWrongAnswer: isCorrect ? prevQ.latestWrongAnswer : chosenText,
+      };
+
+      const updatedResults = {
+        ...prevResults,
+        [currentQIndex]: nextQ,
+      };
+
+      const allPassedNow = quizQuestions.every((_, idx) => updatedResults[idx]?.isCorrect);
+      const anyWrongAcrossQuiz = quizQuestions.some(
+        (_, idx) => updatedResults[idx]?.hadWrongAttempt
+      );
+
+      const nextStatus = allPassedNow
+        ? anyWrongAcrossQuiz
+          ? 'needed_retry'
+          : 'passed_first_try'
+        : prevStepOut.status;
 
       const updatedCompleted =
-        isCorrect && !prev.completedStepIds.includes(stepId)
+        allPassedNow && !prev.completedStepIds.includes(stepId)
           ? [...prev.completedStepIds, stepId]
           : prev.completedStepIds;
+
+      const totalAttempts = Object.values(updatedResults).reduce((acc, r) => acc + r.attempts, 0);
 
       return {
         ...prev,
         outcomes: {
           ...prev.outcomes,
           [stepId]: {
+            ...prevStepOut,
             status: nextStatus,
-            attempts: nextAttempts,
+            attempts: Math.max(prevStepOut.attempts, totalAttempts),
             selectedOptionIndex: optionIdx,
-            latestWrongAnswer: isCorrect ? prevOutcome.latestWrongAnswer : chosenText,
+            latestWrongAnswer: isCorrect ? prevStepOut.latestWrongAnswer : chosenText,
+            quizQuestionIndex: currentQIndex,
+            quizResults: updatedResults,
           },
         },
         completedStepIds: updatedCompleted,
@@ -182,7 +351,32 @@ export const Screen4Workspace: React.FC<Screen4WorkspaceProps> = ({
     });
   };
 
-  const handleNext = () => {
+  const handleSetQuizQuestionIndex = (nextIdx: number) => {
+    const clamped = Math.max(0, Math.min(totalQuestions - 1, nextIdx));
+    onUpdateSession((prev) => {
+      const prevStepOut = prev.outcomes[currentStep.id] ?? {
+        status: 'unattempted',
+        attempts: 0,
+        selectedOptionIndex: null,
+        latestWrongAnswer: null,
+        quizQuestionIndex: 0,
+        quizResults: {},
+      };
+      return {
+        ...prev,
+        outcomes: {
+          ...prev.outcomes,
+          [currentStep.id]: {
+            ...prevStepOut,
+            quizQuestionIndex: clamped,
+          },
+        },
+        updatedAt: Date.now(),
+      };
+    });
+  };
+
+  const handleNextStep = () => {
     if (!isStepPassed) return;
     if (nextTarget) {
       onUpdateSession((prev) => ({
@@ -191,12 +385,13 @@ export const Screen4Workspace: React.FC<Screen4WorkspaceProps> = ({
         currentStepIndex: nextTarget.stepIndex,
         updatedAt: Date.now(),
       }));
+      onChangeWorkspaceMode('study');
     } else {
       onFinishSession();
     }
   };
 
-  const handlePrev = () => {
+  const handlePrevStep = () => {
     if (!prevTarget) return;
     onUpdateSession((prev) => ({
       ...prev,
@@ -204,6 +399,7 @@ export const Screen4Workspace: React.FC<Screen4WorkspaceProps> = ({
       currentStepIndex: prevTarget.stepIndex,
       updatedAt: Date.now(),
     }));
+    onChangeWorkspaceMode('study');
   };
 
   const handleJump = (rIdx: number, sIdx: number) => {
@@ -213,6 +409,7 @@ export const Screen4Workspace: React.FC<Screen4WorkspaceProps> = ({
       currentStepIndex: sIdx,
       updatedAt: Date.now(),
     }));
+    onChangeWorkspaceMode('study');
     setMobileHistoryOpen(false);
   };
 
@@ -237,16 +434,16 @@ export const Screen4Workspace: React.FC<Screen4WorkspaceProps> = ({
         ? prev.completedStepIds
         : prev.completedStepIds.filter((id) => id !== replacedId);
 
-      const outcomes = { ...prev.outcomes };
+      const nextOutcomes = { ...prev.outcomes };
       if (!keptIds.has(replacedId)) {
-        delete outcomes[replacedId];
+        delete nextOutcomes[replacedId];
       }
 
       return {
         ...prev,
         deck: { ...prev.deck, rounds: newRounds },
         completedStepIds,
-        outcomes,
+        outcomes: nextOutcomes,
         updatedAt: Date.now(),
       };
     });
@@ -257,7 +454,6 @@ export const Screen4Workspace: React.FC<Screen4WorkspaceProps> = ({
     const currentIndex = STYLE_CYCLE.indexOf(currentStep.style);
     const targetStyle = STYLE_CYCLE[(currentIndex + 1) % STYLE_CYCLE.length];
 
-    // Offline pre-authored variants for zero-setup Sample Decks
     if (deck.isSampleDeck && currentStep.offlineVariants?.[targetStyle]) {
       const variant = currentStep.offlineVariants[targetStyle]!;
       replaceCurrentStep([
@@ -281,6 +477,7 @@ export const Screen4Workspace: React.FC<Screen4WorkspaceProps> = ({
           action: 'switch_style',
           targetStyle,
           detectedLanguage: deck.detectedLanguage,
+          language,
         },
         onStatusNotice
       );
@@ -289,7 +486,6 @@ export const Screen4Workspace: React.FC<Screen4WorkspaceProps> = ({
       }
     } catch (err) {
       if (deck.isSampleDeck) {
-        // Offline deterministic fallback only for built-in sample decks
         replaceCurrentStep([
           {
             ...currentStep,
@@ -338,6 +534,7 @@ export const Screen4Workspace: React.FC<Screen4WorkspaceProps> = ({
           step: currentStep,
           action: 'shorten',
           detectedLanguage: deck.detectedLanguage,
+          language,
         },
         onStatusNotice
       );
@@ -366,24 +563,13 @@ export const Screen4Workspace: React.FC<Screen4WorkspaceProps> = ({
       const micro1: StudyStep = {
         ...currentStep,
         id: `${currentStep.id}-a`,
-        headline: `${currentStep.headline} (1/2: Mental Model)`,
+        headline: `${currentStep.headline} (1/2)`,
         body: part1Body,
-        check: {
-          question: `Core check on "${currentStep.kisiKisiTarget}": Does this mental model match the key principle?`,
-          options: [
-            'Yes — reviewed the visual diagram and core rule',
-            currentStep.check.options[1] || 'Alternative distractor A',
-            currentStep.check.options[2] || 'Alternative distractor B',
-            currentStep.check.options[3] || 'Alternative distractor C',
-          ],
-          correctIndex: 0,
-          trapExplanation: 'Confirm the visual rule first before solving the application check in Part 2.',
-        },
       };
       const micro2: StudyStep = {
         ...currentStep,
         id: `${currentStep.id}-b`,
-        headline: `${currentStep.headline} (2/2: Application)`,
+        headline: `${currentStep.headline} (2/2)`,
         body: part2Body,
       };
       replaceCurrentStep([micro1, micro2]);
@@ -397,6 +583,7 @@ export const Screen4Workspace: React.FC<Screen4WorkspaceProps> = ({
           step: currentStep,
           action: 'split',
           detectedLanguage: deck.detectedLanguage,
+          language,
         },
         onStatusNotice
       );
@@ -429,7 +616,45 @@ export const Screen4Workspace: React.FC<Screen4WorkspaceProps> = ({
       text: userMessage,
       timestamp: Date.now(),
     };
-    const nextHistory = [...stepTutorMessages, userMsg];
+
+    // Ensure an active persistent thread exists
+    let targetThreadId = activeThreadId;
+    if (!targetThreadId) {
+      const existingForStep = chatThreads.find((th) => th.stepId === stepId);
+      if (existingForStep) {
+        targetThreadId = existingForStep.id;
+        setActiveThreadId(targetThreadId);
+      } else {
+        targetThreadId = `chat-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+        const created: ChatThread = {
+          id: targetThreadId,
+          title: `${currentStep.headline}`.slice(0, 48) || userMessage.slice(0, 36),
+          stepId,
+          topicContext: `${deck.deckTitle} · ${currentStep.headline}`,
+          messages: [],
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+        };
+        persistThreads((prev) => [created, ...prev]);
+        setActiveThreadId(targetThreadId);
+      }
+    }
+
+    const baseMessages =
+      chatThreads.find((th) => th.id === targetThreadId)?.messages ?? activeMessages;
+    const nextHistory = [...baseMessages, userMsg];
+
+    persistThreads((prev) =>
+      prev.map((th) =>
+        th.id === targetThreadId
+          ? {
+              ...th,
+              messages: [...th.messages, userMsg],
+              updatedAt: Date.now(),
+            }
+          : th
+      )
+    );
 
     onUpdateSession((prev) => ({
       ...prev,
@@ -440,15 +665,21 @@ export const Screen4Workspace: React.FC<Screen4WorkspaceProps> = ({
       updatedAt: Date.now(),
     }));
 
-    // Offline instant hints for Sample Decks when using Quick Triggers
-    if (deck.isSampleDeck && trigger && currentStep.offlineTutorHints && !expand) {
+    // Offline instant hints for Sample Decks when language is Indonesian/English and using quick triggers
+    if (
+      deck.isSampleDeck &&
+      trigger &&
+      currentStep.offlineTutorHints &&
+      !expand &&
+      language !== 'zh'
+    ) {
       const hints = currentStep.offlineTutorHints;
       let offlineReply: string | undefined;
       if (trigger === 'Explain Simpler') offlineReply = hints.simpler;
       else if (trigger === 'Real-World Example') offlineReply = hints.example;
       else if (trigger === 'Why Did I Miss That?') {
         offlineReply = outcome.latestWrongAnswer
-          ? `You picked "${outcome.latestWrongAnswer}". ${hints.whyMissed || currentStep.check.trapExplanation}`
+          ? `${outcome.latestWrongAnswer}: ${hints.whyMissed || currentStep.check.trapExplanation}`
           : hints.whyMissed || currentStep.check.trapExplanation;
       } else if (trigger === '1-Question Check') offlineReply = hints.extraCheck;
 
@@ -459,6 +690,13 @@ export const Screen4Workspace: React.FC<Screen4WorkspaceProps> = ({
           text: offlineReply,
           timestamp: Date.now(),
         };
+        persistThreads((prev) =>
+          prev.map((th) =>
+            th.id === targetThreadId
+              ? { ...th, messages: [...th.messages, aiMsg], updatedAt: Date.now() }
+              : th
+          )
+        );
         onUpdateSession((prev) => ({
           ...prev,
           tutorHistory: {
@@ -479,11 +717,12 @@ export const Screen4Workspace: React.FC<Screen4WorkspaceProps> = ({
           kisiKisiTarget: currentStep.kisiKisiTarget,
           pacingMode,
           learningStyle: session.learningStyleInput || session.preferredStyle,
-          latestWrongAnswer: outcome.latestWrongAnswer,
+          latestWrongAnswer: activeQResult.latestWrongAnswer ?? outcome.latestWrongAnswer,
           trigger,
           userMessage,
           expand,
           history: nextHistory,
+          language,
         },
         onStatusNotice
       );
@@ -495,6 +734,14 @@ export const Screen4Workspace: React.FC<Screen4WorkspaceProps> = ({
         expanded: expand,
         timestamp: Date.now(),
       };
+
+      persistThreads((prev) =>
+        prev.map((th) =>
+          th.id === targetThreadId
+            ? { ...th, messages: [...th.messages, aiMsg], updatedAt: Date.now() }
+            : th
+        )
+      );
 
       onUpdateSession((prev) => ({
         ...prev,
@@ -523,7 +770,7 @@ export const Screen4Workspace: React.FC<Screen4WorkspaceProps> = ({
     <div className="flex flex-col h-full">
       <div className="px-3 py-2.5 border-b border-[var(--border-hairline)] flex items-center justify-between">
         <span className="font-display text-xs font-bold text-[var(--text-primary)]">
-          History
+          {t.workspace.historyTitle}
         </span>
         <span className="font-mono text-[11px] text-[var(--text-muted)] tabular-nums">
           {completedStepIds.length}/{totalSteps}
@@ -533,7 +780,7 @@ export const Screen4Workspace: React.FC<Screen4WorkspaceProps> = ({
       <div className="flex-1 overflow-y-auto divide-y divide-[var(--border-hairline)]">
         <div className="p-2 space-y-1">
           <div className="px-1 py-1 font-mono text-[11px] text-[var(--text-muted)]">
-            Current Steps
+            {t.workspace.currentSteps}
           </div>
           {deck.rounds.map((round, rIdx) => (
             <div key={round.roundNumber} className="space-y-1">
@@ -566,10 +813,10 @@ export const Screen4Workspace: React.FC<Screen4WorkspaceProps> = ({
                         R{round.roundNumber}·S{sIdx + 1}
                       </span>
                       {stepOut?.status === 'passed_first_try' && (
-                        <span className="text-[var(--accent-pass)]">Pass</span>
+                        <span className="text-[var(--accent-pass)]">{t.workspace.pass}</span>
                       )}
                       {stepOut?.status === 'needed_retry' && (
-                        <span className="text-[var(--accent-warn)]">Retry</span>
+                        <span className="text-[var(--accent-warn)]">{t.workspace.retry}</span>
                       )}
                     </div>
                     <div className="truncate mt-0.5">{step.headline}</div>
@@ -583,7 +830,7 @@ export const Screen4Workspace: React.FC<Screen4WorkspaceProps> = ({
         {historySummaries.length > 1 && (
           <div className="p-2 space-y-1">
             <div className="px-1 py-1 font-mono text-[11px] text-[var(--text-muted)]">
-              Past Sessions
+              {t.workspace.pastSessions}
             </div>
             {historySummaries
               .filter((h) => h.id !== session.id)
@@ -602,7 +849,7 @@ export const Screen4Workspace: React.FC<Screen4WorkspaceProps> = ({
                     {h.deckTitle}
                   </div>
                   <div className="font-mono text-[10px] tabular-nums">
-                    {h.completedCount}/{h.totalSteps} steps
+                    {h.completedCount}/{h.totalSteps}
                   </div>
                 </button>
               ))}
@@ -613,70 +860,197 @@ export const Screen4Workspace: React.FC<Screen4WorkspaceProps> = ({
   );
 
   const renderTutorContent = () => (
-    <div className="flex flex-col h-full">
-      <div className="px-3 py-2.5 border-b border-[var(--border-hairline)] flex items-center justify-between gap-2">
-        <span className="font-display text-xs font-bold text-[var(--text-primary)]">
-          AI
-        </span>
-        <span className="font-mono text-[11px] text-[var(--text-muted)] truncate">
-          Step {globalStepNum} Context
-        </span>
+    <div className="flex flex-col h-full relative overflow-hidden">
+      {/* Header with Chat History Toggle + New Chat */}
+      <div className="px-3 py-2 border-b border-[var(--border-hairline)] flex items-center justify-between gap-1.5 bg-[var(--bg-surface)]">
+        <div className="flex items-center gap-1.5 min-w-0">
+          <button
+            type="button"
+            onClick={() => setChatHistoryOpen((v) => !v)}
+            aria-expanded={chatHistoryOpen}
+            aria-label={t.tutor.chatHistoryTitle}
+            className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-mono border rounded-[2px] transition-colors cursor-pointer shrink-0 ${
+              chatHistoryOpen
+                ? 'bg-[var(--accent-primary)] border-[var(--accent-primary)] text-white'
+                : 'bg-[var(--bg-canvas)] border-[var(--border-hairline)] text-[var(--text-primary)] hover:border-[var(--accent-primary)]'
+            }`}
+          >
+            <PanelLeft className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>{t.tutor.historyBtn}</span>
+          </button>
+          <span className="font-display text-xs font-bold text-[var(--text-primary)] truncate">
+            {activeThread?.title || t.tutor.title}
+          </span>
+        </div>
+
+        <button
+          type="button"
+          onClick={handleCreateNewChat}
+          className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-mono font-semibold border border-[var(--border-hairline)] bg-[var(--bg-canvas)] hover:border-[var(--accent-primary)] text-[var(--accent-primary)] rounded-[2px] shrink-0 cursor-pointer"
+        >
+          <MessageSquarePlus className="w-3.5 h-3.5" aria-hidden="true" />
+          <span>{t.tutor.newChatBtn}</span>
+        </button>
       </div>
 
-      <div className="p-2.5 border-b border-[var(--border-hairline)] grid grid-cols-2 gap-1.5">
+      {/* Collapsible Study Chat History Sidebar */}
+      {chatHistoryOpen && (
+        <div className="border-b border-[var(--border-hairline)] bg-[var(--bg-canvas)] max-h-64 overflow-y-auto p-2.5 space-y-2 shrink-0">
+          <div className="flex items-center justify-between px-1">
+            <span className="font-mono text-[11px] font-semibold text-[var(--text-muted)]">
+              {t.tutor.chatHistoryTitle} ({chatThreads.length})
+            </span>
+          </div>
+
+          {chatThreads.length === 0 ? (
+            <p className="text-xs text-[var(--text-muted)] px-1 py-2">{t.tutor.noThreads}</p>
+          ) : (
+            <div className="space-y-1">
+              {chatThreads.map((th) => {
+                const isSelected = th.id === activeThreadId;
+                const isRenaming = renamingThreadId === th.id;
+
+                return (
+                  <div
+                    key={th.id}
+                    className={`p-2 border rounded-[2px] flex items-center justify-between gap-2 text-xs ${
+                      isSelected
+                        ? 'bg-[var(--bg-elevated)] border-[var(--accent-primary)]'
+                        : 'bg-[var(--bg-surface)] border-[var(--border-hairline)]'
+                    }`}
+                  >
+                    {isRenaming ? (
+                      <form
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          handleCommitRename(th.id);
+                        }}
+                        className="flex-1 flex items-center gap-1"
+                      >
+                        <input
+                          type="text"
+                          value={renameValue}
+                          onChange={(e) => setRenameValue(e.target.value)}
+                          autoFocus
+                          className="flex-1 px-1.5 py-0.5 text-xs bg-[var(--bg-canvas)] border border-[var(--accent-primary)] rounded-[2px] text-[var(--text-primary)] focus:outline-none"
+                        />
+                        <button
+                          type="submit"
+                          aria-label={t.common.save}
+                          className="p-1 text-[var(--accent-pass)] cursor-pointer"
+                        >
+                          <Check className="w-3.5 h-3.5" />
+                        </button>
+                      </form>
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setActiveThreadId(th.id);
+                            setChatHistoryOpen(false);
+                          }}
+                          className="flex-1 text-left min-w-0 cursor-pointer"
+                        >
+                          <div className="font-medium text-[var(--text-primary)] truncate">
+                            {th.title}
+                          </div>
+                          <div className="font-mono text-[10px] text-[var(--text-muted)] tabular-nums">
+                            {th.messages.length} msgs
+                          </div>
+                        </button>
+
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setRenamingThreadId(th.id);
+                              setRenameValue(th.title);
+                            }}
+                            aria-label={t.common.rename}
+                            className="p-1 text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                          >
+                            <Edit3 className="w-3 h-3" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteThread(th.id)}
+                            aria-label={t.common.delete}
+                            className="p-1 text-[var(--text-muted)] hover:text-[var(--accent-fail)] cursor-pointer"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </button>
+                        </div>
+                      </>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Quick Triggers */}
+      <div className="p-2.5 border-b border-[var(--border-hairline)] grid grid-cols-2 gap-1.5 shrink-0">
         <button
           type="button"
           disabled={isTutorLoading}
-          onClick={() => sendTutorQuery('Explain this step simpler.', 'Explain Simpler')}
+          onClick={() =>
+            sendTutorQuery(t.tutor.quickTriggers.simpler, 'Explain Simpler')
+          }
           className="px-2 py-1.5 text-[11px] font-medium text-left border border-[var(--border-hairline)] bg-[var(--bg-canvas)] hover:border-[var(--accent-primary)] text-[var(--text-primary)] rounded-[2px] transition-colors cursor-pointer disabled:opacity-50"
         >
-          Explain Simpler
+          {t.tutor.quickTriggers.simpler}
         </button>
         <button
           type="button"
           disabled={isTutorLoading}
-          onClick={() => sendTutorQuery('Give me a concrete real-world example.', 'Real-World Example')}
+          onClick={() =>
+            sendTutorQuery(t.tutor.quickTriggers.example, 'Real-World Example')
+          }
           className="px-2 py-1.5 text-[11px] font-medium text-left border border-[var(--border-hairline)] bg-[var(--bg-canvas)] hover:border-[var(--accent-primary)] text-[var(--text-primary)] rounded-[2px] transition-colors cursor-pointer disabled:opacity-50"
         >
-          Real-World Example
+          {t.tutor.quickTriggers.example}
         </button>
         <button
           type="button"
           disabled={isTutorLoading}
           onClick={() =>
             sendTutorQuery(
-              outcome.latestWrongAnswer
-                ? `Why was "${outcome.latestWrongAnswer}" wrong?`
-                : 'What is the main exam trap in this check?',
+              activeQResult.latestWrongAnswer
+                ? `${t.tutor.quickTriggers.whyMissed} ("${activeQResult.latestWrongAnswer}")`
+                : t.tutor.quickTriggers.whyMissed,
               'Why Did I Miss That?'
             )
           }
           className="px-2 py-1.5 text-[11px] font-medium text-left border border-[var(--border-hairline)] bg-[var(--bg-canvas)] hover:border-[var(--accent-primary)] text-[var(--text-primary)] rounded-[2px] transition-colors cursor-pointer disabled:opacity-50"
         >
-          Why Did I Miss That?
+          {t.tutor.quickTriggers.whyMissed}
         </button>
         <button
           type="button"
           disabled={isTutorLoading}
-          onClick={() => sendTutorQuery('Give me one quick extra practice question.', '1-Question Check')}
+          onClick={() =>
+            sendTutorQuery(t.tutor.quickTriggers.extraCheck, '1-Question Check')
+          }
           className="px-2 py-1.5 text-[11px] font-medium text-left border border-[var(--border-hairline)] bg-[var(--bg-canvas)] hover:border-[var(--accent-primary)] text-[var(--text-primary)] rounded-[2px] transition-colors cursor-pointer disabled:opacity-50"
         >
-          1-Question Check
+          {t.tutor.quickTriggers.extraCheck}
         </button>
       </div>
 
+      {/* Chat Messages */}
       <div className="flex-1 overflow-y-auto p-3 space-y-3">
-        {stepTutorMessages.length === 0 ? (
+        {activeMessages.length === 0 ? (
           <div className="p-3 border border-[var(--border-hairline)] bg-[var(--bg-canvas)] rounded-[2px] text-xs text-[var(--text-muted)] space-y-1.5">
             <div className="font-medium text-[var(--text-primary)]">
-              Context-aware tutor ready
+              {t.tutor.readyTitle} · {t.tutor.stepContext(globalStepNum)}
             </div>
-            <p className="leading-relaxed">
-              Sees your current step, kisi-kisi target, {pacingMode} pacing, and any missed check option.
-            </p>
+            <p className="leading-relaxed">{t.tutor.readyDesc(pacingMode)}</p>
           </div>
         ) : (
-          stepTutorMessages.map((msg) => (
+          activeMessages.map((msg) => (
             <div
               key={msg.id}
               className={`p-2.5 border rounded-[2px] text-xs space-y-1.5 ${
@@ -686,7 +1060,7 @@ export const Screen4Workspace: React.FC<Screen4WorkspaceProps> = ({
               }`}
             >
               <div className="font-mono text-[10px] text-[var(--text-muted)]">
-                {msg.role === 'user' ? 'You' : 'AI Tutor'}
+                {msg.role === 'user' ? t.tutor.you : t.tutor.aiTutor}
               </div>
               <RichText text={msg.text} className="text-xs" />
               {msg.role === 'assistant' && !msg.expanded && (
@@ -694,11 +1068,11 @@ export const Screen4Workspace: React.FC<Screen4WorkspaceProps> = ({
                   type="button"
                   disabled={isTutorLoading}
                   onClick={() =>
-                    sendTutorQuery('Expand that explanation in more detail.', undefined, true)
+                    sendTutorQuery(t.tutor.expandBtn, undefined, true)
                   }
                   className="font-mono text-[11px] text-[var(--accent-primary)] hover:underline cursor-pointer"
                 >
-                  Expand explanation
+                  {t.tutor.expandBtn}
                 </button>
               )}
             </div>
@@ -708,7 +1082,7 @@ export const Screen4Workspace: React.FC<Screen4WorkspaceProps> = ({
         {isTutorLoading && (
           <div className="flex items-center gap-2 text-xs text-[var(--text-muted)] font-mono">
             <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
-            <span>Thinking...</span>
+            <span>{t.tutor.thinking}</span>
           </div>
         )}
 
@@ -719,25 +1093,26 @@ export const Screen4Workspace: React.FC<Screen4WorkspaceProps> = ({
         )}
       </div>
 
+      {/* Chat Input */}
       <form
         onSubmit={handleTutorSubmit}
-        className="p-2.5 border-t border-[var(--border-hairline)] flex items-center gap-2 bg-[var(--bg-surface)]"
+        className="p-2.5 border-t border-[var(--border-hairline)] flex items-center gap-2 bg-[var(--bg-surface)] shrink-0"
       >
         <label htmlFor="side-ai-input" className="sr-only">
-          Ask Side AI Tutor
+          {t.tutor.inputPlaceholder}
         </label>
         <input
           id="side-ai-input"
           type="text"
           value={tutorInput}
           onChange={(e) => setTutorInput(e.target.value)}
-          placeholder="Ask about this step..."
+          placeholder={t.tutor.inputPlaceholder}
           className="flex-1 px-2.5 py-2 text-xs bg-[var(--bg-canvas)] border border-[var(--border-hairline)] rounded-[2px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--accent-primary)]"
         />
         <button
           type="submit"
           disabled={isTutorLoading || !tutorInput.trim()}
-          aria-label="Send question to AI Tutor"
+          aria-label={t.tutor.inputPlaceholder}
           className="p-2 bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] text-white rounded-[2px] disabled:opacity-40 cursor-pointer"
         >
           {tutorInput.trim() ? <Send className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
@@ -746,12 +1121,23 @@ export const Screen4Workspace: React.FC<Screen4WorkspaceProps> = ({
     </div>
   );
 
+  // Wrong-answer misconception detail for selected wrong option
+  const chosenOptionExplanation =
+    activeQResult.selectedOptionIndex !== null &&
+    activeQResult.selectedOptionIndex !== activeQuestion?.correctIndex
+      ? activeQuestion?.optionExplanations?.[activeQResult.selectedOptionIndex] || ''
+      : '';
+  const correctOptionExplanation =
+    activeQuestion?.optionExplanations?.[activeQuestion.correctIndex] ||
+    activeQuestion?.trapExplanation ||
+    '';
+
   return (
-    <div className="min-h-[calc(100vh-3.25rem)] flex flex-col lg:grid lg:grid-cols-[224px_minmax(0,1fr)_340px] xl:grid-cols-[240px_minmax(0,1fr)_380px]">
+    <div className="min-h-[calc(100vh-5.5rem)] flex flex-col lg:grid lg:grid-cols-[224px_minmax(0,1fr)_340px] xl:grid-cols-[240px_minmax(0,1fr)_380px]">
       {/* Desktop & Landscape Tablet Left History Strip */}
       <aside
-        aria-label="Session History"
-        className="hidden lg:block border-r border-[var(--border-hairline)] bg-[var(--bg-surface)] h-[calc(100vh-3.25rem)] sticky top-[3.25rem]"
+        aria-label={t.workspace.historyTitle}
+        className="hidden lg:block border-r border-[var(--border-hairline)] bg-[var(--bg-surface)] h-[calc(100vh-5.5rem)] sticky top-[5.5rem]"
       >
         {renderHistoryRailContent()}
       </aside>
@@ -761,32 +1147,37 @@ export const Screen4Workspace: React.FC<Screen4WorkspaceProps> = ({
         <button
           type="button"
           onClick={() => setMobileHistoryOpen(true)}
-          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium border border-[var(--border-hairline)] rounded-[2px] text-[var(--text-primary)]"
+          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium border border-[var(--border-hairline)] rounded-[2px] text-[var(--text-primary)] cursor-pointer"
         >
           <HistoryIcon className="w-3.5 h-3.5 text-[var(--text-muted)]" />
-          <span>History</span>
+          <span>{t.workspace.historyTitle}</span>
         </button>
         <span className="font-mono text-xs text-[var(--text-muted)] tabular-nums">
-          Round {currentRoundIndex + 1}/{deck.rounds.length} · Step {currentStepIndex + 1}/
+          R{currentRoundIndex + 1}/{deck.rounds.length} · S{currentStepIndex + 1}/
           {currentRound.steps.length}
         </span>
         <button
           type="button"
           onClick={() => setMobileAiOpen(true)}
-          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold bg-[var(--accent-primary)] text-white rounded-[2px]"
+          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold bg-[var(--accent-primary)] text-white rounded-[2px] cursor-pointer"
         >
-          <span>AI Tutor</span>
+          <span>{t.tutor.title}</span>
         </button>
       </div>
 
-      {/* Center Main Step Stage (~60%) */}
+      {/* Center Main Stage */}
       <main className="flex-1 px-4 sm:px-8 py-6 max-w-3xl w-full mx-auto space-y-5">
         {/* Round & Step Counter Row */}
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-hairline)] pb-3">
           <div className="space-y-0.5">
             <div className="font-mono text-xs text-[var(--text-muted)] tabular-nums">
-              Round {currentRoundIndex + 1} of {deck.rounds.length} · Step{' '}
-              {currentStepIndex + 1} of {currentRound.steps.length} · {currentRound.roundTitle}
+              {t.workspace.roundStepCounter(
+                currentRoundIndex + 1,
+                deck.rounds.length,
+                currentStepIndex + 1,
+                currentRound.steps.length,
+                currentRound.roundTitle
+              )}
             </div>
             <div className="font-display text-sm font-semibold text-[var(--text-primary)]">
               {deck.deckTitle}
@@ -796,315 +1187,510 @@ export const Screen4Workspace: React.FC<Screen4WorkspaceProps> = ({
           {isRapidRecall && (
             <div className="flex items-center gap-2 px-2.5 py-1 border border-[var(--border-hairline)] bg-[var(--bg-surface)] rounded-[2px] font-mono text-xs tabular-nums">
               <Timer className="w-3.5 h-3.5 text-[var(--accent-primary)]" aria-hidden="true" />
-              <span>Rapid Recall: {recallSeconds}s</span>
+              <span>{t.workspace.rapidRecall(recallSeconds)}</span>
             </div>
           )}
         </div>
 
-        {/* Main Step Card */}
-        <article className="border border-[var(--border-hairline)] bg-[var(--bg-surface)] rounded-[2px]">
-          {/* Source Tag + View Source Toggle */}
-          <div className="px-5 py-3 border-b border-[var(--border-hairline)] bg-[var(--bg-canvas)] flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-            <div className="font-mono text-xs text-[var(--text-muted)] leading-snug">
-              <span className="text-[var(--text-primary)] font-medium">Kisi-Kisi: </span>
-              {currentStep.kisiKisiTarget}
-            </div>
-            <button
-              type="button"
-              onClick={() => setShowSource((v) => !v)}
-              aria-expanded={showSource}
-              className="inline-flex items-center gap-1 font-mono text-xs text-[var(--accent-primary)] hover:underline whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <BookOpen className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>View Source</span>
-              {showSource ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
-            </button>
-          </div>
-
-          {showSource && (
-            <div className="px-5 py-3 border-b border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-xs space-y-1">
-              <div className="font-mono text-[11px] font-semibold text-[var(--text-primary)]">
-                {currentStep.isExternalKnowledge
-                  ? 'Source: General Subject Knowledge (not found in your uploaded notes)'
-                  : 'Source: From Your Notes (Materi)'}
+        {workspaceMode === 'study' ? (
+          /* ===================== 4. STUDY STEPS VIEW ===================== */
+          <article className="border border-[var(--border-hairline)] bg-[var(--bg-surface)] rounded-[2px]">
+            {/* Target Tag + View Source Toggle */}
+            <div className="px-5 py-3 border-b border-[var(--border-hairline)] bg-[var(--bg-canvas)] flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div className="font-mono text-xs text-[var(--text-muted)] leading-snug">
+                <span className="text-[var(--text-primary)] font-medium">
+                  {t.workspace.kisiPrefix}
+                </span>
+                {currentStep.kisiKisiTarget}
               </div>
-              <p className="text-[var(--text-muted)] leading-relaxed">
-                {currentStep.sourceNoteSnippet ||
-                  'Generated directly from syllabus learning outcomes for this topic.'}
-              </p>
+              <button
+                type="button"
+                onClick={() => setShowSource((v) => !v)}
+                aria-expanded={showSource}
+                className="inline-flex items-center gap-1 font-mono text-xs text-[var(--accent-primary)] hover:underline whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <BookOpen className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>{t.workspace.viewSource}</span>
+                {showSource ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
+              </button>
             </div>
-          )}
 
-          {/* Step Content Body */}
-          <div className="p-5 sm:p-6 space-y-5">
-            <div className="flex flex-wrap items-start justify-between gap-3">
-              <div className="space-y-1">
-                <div className="font-mono text-xs text-[var(--text-muted)]">
-                  Step {globalStepNum} · {currentStep.style} Style
+            {showSource && (
+              <div className="px-5 py-3 border-b border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-xs space-y-1">
+                <div className="font-mono text-[11px] font-semibold text-[var(--text-primary)]">
+                  {currentStep.isExternalKnowledge
+                    ? t.workspace.sourceExternal
+                    : t.workspace.sourceNotes}
                 </div>
-                <h1 className="font-display text-xl sm:text-2xl font-bold text-[var(--text-primary)] [text-wrap:balance]">
-                  {currentStep.headline}
-                </h1>
-              </div>
-
-              {/* On-Card Controls */}
-              <div className="flex flex-wrap items-center gap-1.5">
-                <button
-                  type="button"
-                  disabled={isTransforming !== null}
-                  onClick={handleSwitchStyle}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium border border-[var(--border-hairline)] bg-[var(--bg-canvas)] hover:border-[var(--accent-primary)] text-[var(--text-primary)] rounded-[2px] whitespace-nowrap cursor-pointer disabled:opacity-50"
-                >
-                  {isTransforming === 'switch' ? (
-                    <Loader2 className="w-3 h-3 animate-spin" />
-                  ) : (
-                    <RefreshCw className="w-3 h-3" aria-hidden="true" />
-                  )}
-                  <span>Switch Style</span>
-                </button>
-
-                <button
-                  type="button"
-                  disabled={isTransforming !== null}
-                  onClick={handleSplitStep}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium border border-[var(--border-hairline)] bg-[var(--bg-canvas)] hover:border-[var(--accent-primary)] text-[var(--text-primary)] rounded-[2px] whitespace-nowrap cursor-pointer disabled:opacity-50"
-                >
-                  {isTransforming === 'split' ? (
-                    <Loader2 className="w-3 h-3 animate-spin" />
-                  ) : (
-                    <Scissors className="w-3 h-3" aria-hidden="true" />
-                  )}
-                  <span>Split Step</span>
-                </button>
-
-                <button
-                  type="button"
-                  disabled={isTransforming !== null}
-                  onClick={handleShorten}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium border border-[var(--border-hairline)] bg-[var(--bg-canvas)] hover:border-[var(--accent-primary)] text-[var(--text-primary)] rounded-[2px] whitespace-nowrap cursor-pointer disabled:opacity-50"
-                >
-                  {isTransforming === 'shorten' ? (
-                    <Loader2 className="w-3 h-3 animate-spin" />
-                  ) : (
-                    <Minimize2 className="w-3 h-3" aria-hidden="true" />
-                  )}
-                  <span>Shorten</span>
-                </button>
-              </div>
-            </div>
-
-            {transformError && (
-              <div className="p-2.5 border border-[var(--accent-fail)] text-xs text-[var(--accent-fail)] rounded-[2px]">
-                {transformError}
+                <p className="text-[var(--text-muted)] leading-relaxed">
+                  {currentStep.sourceNoteSnippet || t.workspace.sourceFallback}
+                </p>
               </div>
             )}
 
-            {/* Gambaran Materi / Visual Overview */}
-            <div className="border border-[var(--border-hairline)] bg-[var(--bg-canvas)] rounded-[2px] overflow-hidden">
-              <div className="px-3 py-1.5 border-b border-[var(--border-hairline)] bg-[var(--bg-elevated)] flex items-center justify-between gap-2">
-                <span className="font-mono text-[11px] font-semibold text-[var(--text-primary)] flex items-center gap-1.5">
-                  <Layers className="w-3.5 h-3.5 text-[var(--accent-primary)]" aria-hidden="true" />
-                  Gambaran Materi (Visual Overview)
-                </span>
-                <button
-                  type="button"
-                  disabled={isGeneratingImage}
-                  onClick={async () => {
-                    setImageError(null);
-                    setIsGeneratingImage(true);
-                    try {
-                      const imageUrl = await generateStepPhoto(
-                        {
-                          headline: currentStep.headline,
-                          kisiKisiTarget: currentStep.kisiKisiTarget,
-                          visualOverview: currentStep.visualOverview,
-                          subjectCategory: deck.subjectCategory,
-                        },
-                        onStatusNotice
-                      );
-                      replaceCurrentStep([{ ...currentStep, generatedImageUrl: imageUrl }]);
-                    } catch (err) {
-                      setImageError(
-                        err instanceof Error ? err.message : 'Could not create visual diagram.'
-                      );
-                    } finally {
-                      setIsGeneratingImage(false);
-                    }
-                  }}
-                  className="inline-flex items-center gap-1 px-2 py-1 font-mono text-[11px] font-medium border border-[var(--border-hairline)] bg-[var(--bg-surface)] hover:border-[var(--accent-primary)] text-[var(--text-primary)] rounded-[2px] whitespace-nowrap cursor-pointer disabled:opacity-50"
-                >
-                  {isGeneratingImage ? (
-                    <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
-                  ) : (
-                    <ImagePlus className="w-3 h-3" aria-hidden="true" />
-                  )}
-                  <span>{currentStep.generatedImageUrl ? 'Regenerate Visual' : 'Create Visual'}</span>
-                </button>
-              </div>
-
-              {imageError && (
-                <div className="px-3 py-2 border-b border-[var(--border-hairline)] text-xs text-[var(--accent-fail)]">
-                  {imageError}
+            {/* Step Content Body */}
+            <div className="p-5 sm:p-6 space-y-5">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="space-y-1">
+                  <div className="font-mono text-xs text-[var(--text-muted)]">
+                    {t.workspace.stepStyleLabel(globalStepNum, currentStep.style)}
+                  </div>
+                  <h1 className="font-display text-xl sm:text-2xl font-bold text-[var(--text-primary)] [text-wrap:balance]">
+                    {currentStep.headline}
+                  </h1>
                 </div>
-              )}
 
-              {currentStep.generatedImageUrl && (
-                <div className="p-3 border-b border-[var(--border-hairline)] bg-[#0C0D10]">
-                  <img
-                    src={currentStep.generatedImageUrl}
-                    alt={`Visual diagram for ${currentStep.headline}`}
-                    referrerPolicy="no-referrer"
-                    className="w-full h-auto max-h-72 object-contain mx-auto"
-                  />
-                </div>
-              )}
-
-              <pre className="p-3.5 font-mono text-xs leading-relaxed text-[var(--text-primary)] overflow-x-auto whitespace-pre-wrap">
-                {currentStep.visualOverview}
-              </pre>
-            </div>
-
-            {/* Step Body */}
-            <div className="text-[15px]">
-              <RichText text={currentStep.body} />
-            </div>
-
-            {/* Praktek / Active Practice Block */}
-            <div className="p-3.5 border border-[var(--border-hairline)] bg-[var(--bg-elevated)] rounded-[2px] space-y-1">
-              <div className="font-mono text-[11px] font-semibold text-[var(--text-primary)]">
-                Praktek Action
-              </div>
-              <div className="text-xs leading-relaxed text-[var(--text-primary)]">
-                <RichText text={currentStep.praktekAction} />
-              </div>
-            </div>
-          </div>
-
-          {/* Mandatory Action Check */}
-          <div className="p-5 sm:p-6 border-t border-[var(--border-hairline)] bg-[var(--bg-canvas)] space-y-4">
-            <div className="flex items-center justify-between gap-2">
-              <div className="font-display text-sm font-bold text-[var(--text-primary)]">
-                Mandatory Action Check
-              </div>
-              {isStepPassed ? (
-                <span className="inline-flex items-center gap-1.5 font-mono text-xs font-semibold text-[var(--accent-pass)]">
-                  <CheckCircle2 className="w-4 h-4" aria-hidden="true" />
-                  <span>
-                    {outcome.status === 'passed_first_try'
-                      ? 'Verified Pass · First Try'
-                      : 'Verified Pass · After Retry'}
-                  </span>
-                </span>
-              ) : (
-                <span className="font-mono text-xs text-[var(--text-muted)]">
-                  Answer to unlock Next Step
-                </span>
-              )}
-            </div>
-
-            <div className="text-sm font-medium text-[var(--text-primary)] leading-snug">
-              <RichText text={currentStep.check.question} />
-            </div>
-
-            <div className="space-y-2" role="radiogroup" aria-label="Step comprehension check">
-              {currentStep.check.options.map((opt, idx) => {
-                const isSelected = outcome.selectedOptionIndex === idx;
-                const isCorrectOption = idx === currentStep.check.correctIndex;
-                const showPass = isSelected && isCorrectOption;
-                const showFail = isSelected && !isCorrectOption;
-
-                return (
+                {/* On-Card Controls */}
+                <div className="flex flex-wrap items-center gap-1.5">
                   <button
-                    key={idx}
                     type="button"
-                    onClick={() => handleSelectOption(idx)}
-                    className={`w-full text-left p-3 border rounded-[2px] text-sm transition-colors flex items-start gap-3 cursor-pointer ${
-                      showPass
-                        ? 'bg-[var(--bg-surface)] border-[var(--accent-pass)] text-[var(--text-primary)]'
-                        : showFail
-                          ? 'bg-[var(--bg-surface)] border-[var(--accent-fail)] text-[var(--text-primary)]'
-                          : 'bg-[var(--bg-surface)] border-[var(--border-hairline)] hover:border-[var(--accent-primary)] text-[var(--text-primary)]'
-                    }`}
+                    disabled={isTransforming !== null}
+                    onClick={handleSwitchStyle}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium border border-[var(--border-hairline)] bg-[var(--bg-canvas)] hover:border-[var(--accent-primary)] text-[var(--text-primary)] rounded-[2px] whitespace-nowrap cursor-pointer disabled:opacity-50"
                   >
-                    <span className="font-mono text-xs font-semibold text-[var(--text-muted)] pt-0.5 shrink-0">
-                      {String.fromCharCode(65 + idx)}.
-                    </span>
-                    <span className="flex-1 leading-snug">
-                      <RichText text={opt} />
-                    </span>
-                    {showPass && (
-                      <CheckCircle2
-                        className="w-4 h-4 text-[var(--accent-pass)] shrink-0 mt-0.5"
-                        aria-label="Correct"
-                      />
+                    {isTransforming === 'switch' ? (
+                      <Loader2 className="w-3 h-3 animate-spin" />
+                    ) : (
+                      <RefreshCw className="w-3 h-3" aria-hidden="true" />
                     )}
-                    {showFail && (
-                      <XCircle
-                        className="w-4 h-4 text-[var(--accent-fail)] shrink-0 mt-0.5"
-                        aria-label="Incorrect"
-                      />
-                    )}
+                    <span>{t.workspace.switchStyle}</span>
                   </button>
-                );
-              })}
-            </div>
 
-            {outcome.selectedOptionIndex !== null &&
-              outcome.selectedOptionIndex !== currentStep.check.correctIndex && (
-                <div
-                  role="alert"
-                  className="p-3 border border-[var(--accent-fail)] bg-[var(--bg-surface)] rounded-[2px] text-xs space-y-1"
-                >
-                  <div className="font-mono font-semibold text-[var(--accent-fail)]">
-                    Not quite — Check the trap
-                  </div>
-                  <div className="text-[var(--text-primary)] leading-relaxed">
-                    <RichText text={currentStep.check.trapExplanation} />
-                  </div>
+                  <button
+                    type="button"
+                    disabled={isTransforming !== null}
+                    onClick={handleSplitStep}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium border border-[var(--border-hairline)] bg-[var(--bg-canvas)] hover:border-[var(--accent-primary)] text-[var(--text-primary)] rounded-[2px] whitespace-nowrap cursor-pointer disabled:opacity-50"
+                  >
+                    {isTransforming === 'split' ? (
+                      <Loader2 className="w-3 h-3 animate-spin" />
+                    ) : (
+                      <Scissors className="w-3 h-3" aria-hidden="true" />
+                    )}
+                    <span>{t.workspace.splitStep}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={isTransforming !== null}
+                    onClick={handleShorten}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium border border-[var(--border-hairline)] bg-[var(--bg-canvas)] hover:border-[var(--accent-primary)] text-[var(--text-primary)] rounded-[2px] whitespace-nowrap cursor-pointer disabled:opacity-50"
+                  >
+                    {isTransforming === 'shorten' ? (
+                      <Loader2 className="w-3 h-3 animate-spin" />
+                    ) : (
+                      <Minimize2 className="w-3 h-3" aria-hidden="true" />
+                    )}
+                    <span>{t.workspace.shorten}</span>
+                  </button>
+                </div>
+              </div>
+
+              {transformError && (
+                <div className="p-2.5 border border-[var(--accent-fail)] text-xs text-[var(--accent-fail)] rounded-[2px]">
+                  {transformError}
                 </div>
               )}
 
-            {isStepPassed && (
-              <div className="p-3 border border-[var(--accent-pass)] bg-[var(--bg-surface)] rounded-[2px] text-xs space-y-1">
-                <div className="font-mono font-semibold text-[var(--accent-pass)]">
-                  Concept Locked In
+              {/* Visual Overview */}
+              <div className="border border-[var(--border-hairline)] bg-[var(--bg-canvas)] rounded-[2px] overflow-hidden">
+                <div className="px-3 py-1.5 border-b border-[var(--border-hairline)] bg-[var(--bg-elevated)] flex items-center justify-between gap-2">
+                  <span className="font-mono text-[11px] font-semibold text-[var(--text-primary)] flex items-center gap-1.5">
+                    <Layers className="w-3.5 h-3.5 text-[var(--accent-primary)]" aria-hidden="true" />
+                    {t.workspace.visualOverviewTitle}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={isGeneratingImage}
+                    onClick={async () => {
+                      setImageError(null);
+                      setIsGeneratingImage(true);
+                      try {
+                        const imageUrl = await generateStepPhoto(
+                          {
+                            headline: currentStep.headline,
+                            kisiKisiTarget: currentStep.kisiKisiTarget,
+                            visualOverview: currentStep.visualOverview,
+                            subjectCategory: deck.subjectCategory,
+                            language,
+                          },
+                          onStatusNotice
+                        );
+                        replaceCurrentStep([{ ...currentStep, generatedImageUrl: imageUrl }]);
+                      } catch (err) {
+                        setImageError(
+                          err instanceof Error ? err.message : 'Could not create visual diagram.'
+                        );
+                      } finally {
+                        setIsGeneratingImage(false);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1 px-2 py-1 font-mono text-[11px] font-medium border border-[var(--border-hairline)] bg-[var(--bg-surface)] hover:border-[var(--accent-primary)] text-[var(--text-primary)] rounded-[2px] whitespace-nowrap cursor-pointer disabled:opacity-50"
+                  >
+                    {isGeneratingImage ? (
+                      <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
+                    ) : (
+                      <ImagePlus className="w-3 h-3" aria-hidden="true" />
+                    )}
+                    <span>
+                      {currentStep.generatedImageUrl
+                        ? t.workspace.regenerateVisual
+                        : t.workspace.createVisual}
+                    </span>
+                  </button>
                 </div>
-                <div className="text-[var(--text-primary)] leading-relaxed">
-                  <RichText text={currentStep.check.trapExplanation} />
+
+                {imageError && (
+                  <div className="px-3 py-2 border-b border-[var(--border-hairline)] text-xs text-[var(--accent-fail)]">
+                    {imageError}
+                  </div>
+                )}
+
+                {currentStep.generatedImageUrl && (
+                  <div className="p-3 border-b border-[var(--border-hairline)] bg-[#0C0D10]">
+                    <img
+                      src={currentStep.generatedImageUrl}
+                      alt={currentStep.headline}
+                      referrerPolicy="no-referrer"
+                      className="w-full h-auto max-h-72 object-contain mx-auto"
+                    />
+                  </div>
+                )}
+
+                <pre className="p-3.5 font-mono text-xs leading-relaxed text-[var(--text-primary)] overflow-x-auto whitespace-pre-wrap">
+                  {currentStep.visualOverview}
+                </pre>
+              </div>
+
+              {/* Step Body */}
+              <div className="text-[15px]">
+                <RichText text={currentStep.body} />
+              </div>
+
+              {/* Practice Action Block */}
+              <div className="p-3.5 border border-[var(--border-hairline)] bg-[var(--bg-elevated)] rounded-[2px] space-y-1">
+                <div className="font-mono text-[11px] font-semibold text-[var(--text-primary)]">
+                  {t.workspace.praktekTitle}
+                </div>
+                <div className="text-xs leading-relaxed text-[var(--text-primary)]">
+                  <RichText text={currentStep.praktekAction} />
+                </div>
+              </div>
+            </div>
+
+            {/* Transition CTA to 5-Question Quiz */}
+            <div className="p-5 sm:p-6 border-t border-[var(--border-hairline)] bg-[var(--bg-canvas)] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="space-y-0.5">
+                <div className="font-display text-sm font-bold text-[var(--text-primary)]">
+                  {t.quiz.title}
+                </div>
+                <div className="font-mono text-xs text-[var(--text-muted)] tabular-nums">
+                  {isStepPassed ? (
+                    <span className="text-[var(--accent-pass)] font-semibold">
+                      {outcome.status === 'passed_first_try'
+                        ? t.quiz.passedFirstTry
+                        : t.quiz.passedAfterRetry}{' '}
+                      ({answeredCorrectCount}/{totalQuestions})
+                    </span>
+                  ) : (
+                    <span>
+                      {answeredCorrectCount}/{totalQuestions} · {t.quiz.answerToContinue}
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => onChangeWorkspaceMode('quiz')}
+                className="inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-semibold bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] text-white rounded-[2px] transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <span>
+                  {isStepPassed
+                    ? t.workspace.reviewStepPassedBtn
+                    : answeredCorrectCount > 0
+                      ? t.workspace.resumeQuizBtn(currentQIndex + 1, totalQuestions)
+                      : t.workspace.startQuizBtn}
+                </span>
+                <ArrowRight className="w-4 h-4" aria-hidden="true" />
+              </button>
+            </div>
+          </article>
+        ) : (
+          /* ===================== 5. 5-QUESTION QUIZ VIEW ===================== */
+          <article className="border border-[var(--border-hairline)] bg-[var(--bg-surface)] rounded-[2px]">
+            {/* Prominent Quiz Progress Bar Header */}
+            <div className="p-5 border-b border-[var(--border-hairline)] bg-[var(--bg-canvas)] space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => onChangeWorkspaceMode('study')}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium border border-[var(--border-hairline)] bg-[var(--bg-surface)] hover:border-[var(--accent-primary)] text-[var(--text-primary)] rounded-[2px] cursor-pointer"
+                >
+                  <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>{t.workspace.reviewNotesBtn}</span>
+                </button>
+
+                <span
+                  className="font-mono text-xs font-semibold tabular-nums"
+                  style={{ color: getProximityColor(quizProgressPercent) }}
+                >
+                  {t.quiz.progressLabel(currentQIndex + 1, totalQuestions, quizProgressPercent)}
+                </span>
+              </div>
+
+              {/* Progress Bar */}
+              <div
+                className="h-2.5 w-full bg-[var(--bg-elevated)] border border-[var(--border-hairline)] rounded-[2px] overflow-hidden"
+                role="progressbar"
+                aria-valuenow={quizProgressPercent}
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-label={t.quiz.progressLabel(currentQIndex + 1, totalQuestions, quizProgressPercent)}
+              >
+                <div
+                  className="h-full transition-all duration-300"
+                  style={{
+                    width: `${quizProgressPercent}%`,
+                    backgroundColor: getProximityColor(quizProgressPercent),
+                  }}
+                />
+              </div>
+
+              {/* Question Stepper Pills (1..5) */}
+              <div className="flex items-center gap-1.5 flex-wrap">
+                {quizQuestions.map((_, qIdx) => {
+                  const res = quizResults[qIdx];
+                  const isCurrentQ = qIdx === currentQIndex;
+                  const canJumpQ =
+                    qIdx <= currentQIndex ||
+                    Boolean(res?.isCorrect) ||
+                    Boolean(quizResults[qIdx - 1]?.isCorrect);
+
+                  return (
+                    <button
+                      key={qIdx}
+                      type="button"
+                      disabled={!canJumpQ}
+                      onClick={() => handleSetQuizQuestionIndex(qIdx)}
+                      style={
+                        isCurrentQ
+                          ? {
+                              backgroundColor: getProximityColor(quizProgressPercent),
+                              borderColor: getProximityColor(quizProgressPercent),
+                              color: '#FFFFFF',
+                            }
+                          : undefined
+                      }
+                      className={`px-2.5 py-1 font-mono text-xs border rounded-[2px] tabular-nums transition-colors ${
+                        isCurrentQ
+                          ? 'font-semibold cursor-pointer'
+                          : res?.isCorrect
+                            ? 'bg-[var(--bg-surface)] border-[var(--accent-pass)] text-[var(--accent-pass)] cursor-pointer'
+                            : canJumpQ
+                              ? 'bg-[var(--bg-surface)] border-[var(--border-hairline)] text-[var(--text-primary)] hover:border-[var(--accent-primary)] cursor-pointer'
+                              : 'bg-transparent border-[var(--border-hairline)] text-[var(--text-muted)] opacity-45 cursor-not-allowed'
+                      }`}
+                    >
+                      Q{qIdx + 1}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Motivational Micro-Message Banner (periodic encouragement) */}
+            {motivationalBanner && (
+              <div className="px-5 py-2.5 border-b border-[var(--border-hairline)] bg-[var(--bg-elevated)] flex items-center gap-2 text-xs text-[var(--text-primary)]">
+                <Sparkles className="w-3.5 h-3.5 text-[var(--accent-primary)] shrink-0" aria-hidden="true" />
+                <span>{motivationalBanner}</span>
+              </div>
+            )}
+
+            {/* Question Card */}
+            {activeQuestion && (
+              <div className="p-5 sm:p-6 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="font-mono text-xs text-[var(--text-muted)] tabular-nums">
+                    {t.quiz.questionHeading(currentQIndex + 1, totalQuestions)} · {currentStep.headline}
+                  </div>
+                  {activeQResult.isCorrect ? (
+                    <span className="inline-flex items-center gap-1.5 font-mono text-xs font-semibold text-[var(--accent-pass)]">
+                      <CheckCircle2 className="w-4 h-4" aria-hidden="true" />
+                      <span>
+                        {activeQResult.hadWrongAttempt
+                          ? t.quiz.passedAfterRetry
+                          : t.quiz.passedFirstTry}
+                      </span>
+                    </span>
+                  ) : (
+                    <span className="font-mono text-xs text-[var(--text-muted)]">
+                      {t.quiz.answerToContinue}
+                    </span>
+                  )}
+                </div>
+
+                <div className="text-base font-medium text-[var(--text-primary)] leading-snug">
+                  <RichText text={activeQuestion.question} />
+                </div>
+
+                <div className="space-y-2.5" role="radiogroup" aria-label={t.quiz.title}>
+                  {activeQuestion.options.map((opt, idx) => {
+                    const isSelected = activeQResult.selectedOptionIndex === idx;
+                    const isCorrectOption = idx === activeQuestion.correctIndex;
+                    const showPass = isSelected && isCorrectOption;
+                    const showFail = isSelected && !isCorrectOption;
+
+                    return (
+                      <button
+                        key={idx}
+                        type="button"
+                        onClick={() => handleSelectQuizOption(idx)}
+                        className={`w-full text-left p-3.5 border rounded-[2px] text-sm transition-colors flex items-start gap-3 cursor-pointer ${
+                          showPass
+                            ? 'bg-[var(--bg-canvas)] border-[var(--accent-pass)] text-[var(--text-primary)]'
+                            : showFail
+                              ? 'bg-[var(--bg-canvas)] border-[var(--accent-fail)] text-[var(--text-primary)]'
+                              : 'bg-[var(--bg-surface)] border-[var(--border-hairline)] hover:border-[var(--accent-primary)] text-[var(--text-primary)]'
+                        }`}
+                      >
+                        <span className="font-mono text-xs font-semibold text-[var(--text-muted)] pt-0.5 shrink-0">
+                          {String.fromCharCode(65 + idx)}.
+                        </span>
+                        <span className="flex-1 leading-snug">
+                          <RichText text={opt} />
+                        </span>
+                        {showPass && (
+                          <CheckCircle2
+                            className="w-4 h-4 text-[var(--accent-pass)] shrink-0 mt-0.5"
+                            aria-label="Correct"
+                          />
+                        )}
+                        {showFail && (
+                          <XCircle
+                            className="w-4 h-4 text-[var(--accent-fail)] shrink-0 mt-0.5"
+                            aria-label="Incorrect"
+                          />
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Wrong-Answer Explanation Card */}
+                {activeQResult.selectedOptionIndex !== null &&
+                  activeQResult.selectedOptionIndex !== activeQuestion.correctIndex && (
+                    <div
+                      role="alert"
+                      className="p-4 border border-[var(--accent-fail)] bg-[var(--bg-canvas)] rounded-[2px] text-xs space-y-2"
+                    >
+                      <div className="font-mono font-semibold text-[var(--accent-fail)]">
+                        {t.quiz.wrongCardTitle}
+                      </div>
+
+                      {chosenOptionExplanation && (
+                        <div className="space-y-0.5">
+                          <div className="font-semibold text-[var(--text-primary)]">
+                            {t.quiz.whyChosenWrong}
+                          </div>
+                          <div className="text-[var(--text-primary)] leading-relaxed">
+                            <RichText text={chosenOptionExplanation} />
+                          </div>
+                        </div>
+                      )}
+
+                      <div className="space-y-0.5 pt-1 border-t border-[var(--border-hairline)]">
+                        <div className="font-semibold text-[var(--text-primary)]">
+                          {t.quiz.whyCorrectRight}
+                        </div>
+                        <div className="text-[var(--text-muted)] leading-relaxed">
+                          <RichText text={activeQuestion.trapExplanation} />
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                {/* Correct Answer Explanation Card */}
+                {activeQResult.isCorrect && (
+                  <div className="p-4 border border-[var(--accent-pass)] bg-[var(--bg-canvas)] rounded-[2px] text-xs space-y-1.5">
+                    <div className="font-mono font-semibold text-[var(--accent-pass)]">
+                      {t.quiz.correctCardTitle}
+                    </div>
+                    <div className="text-[var(--text-primary)] leading-relaxed">
+                      <RichText text={correctOptionExplanation} />
+                    </div>
+                  </div>
+                )}
+
+                {/* Quiz Question Footer */}
+                <div className="pt-3 border-t border-[var(--border-hairline)] flex flex-wrap items-center justify-between gap-3">
+                  <button
+                    type="button"
+                    disabled={currentQIndex === 0}
+                    onClick={() => handleSetQuizQuestionIndex(currentQIndex - 1)}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium border border-[var(--border-hairline)] bg-[var(--bg-surface)] hover:bg-[var(--bg-elevated)] text-[var(--text-primary)] rounded-[2px] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                  >
+                    <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>{t.quiz.prevQuestion}</span>
+                  </button>
+
+                  {currentQIndex < totalQuestions - 1 ? (
+                    <button
+                      type="button"
+                      disabled={!activeQResult.isCorrect}
+                      onClick={() => handleSetQuizQuestionIndex(currentQIndex + 1)}
+                      className="inline-flex items-center gap-1.5 px-5 py-2 text-xs font-semibold bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] text-white rounded-[2px] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                    >
+                      <span>{t.quiz.nextQuestion}</span>
+                      <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={!isStepPassed}
+                      onClick={handleNextStep}
+                      className="inline-flex items-center gap-1.5 px-5 py-2 text-xs font-semibold bg-[var(--accent-pass)] hover:opacity-90 text-white rounded-[2px] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                    >
+                      <span>
+                        {nextTarget ? t.quiz.completeStepBtn : t.workspace.finishWrapUp}
+                      </span>
+                      <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+                    </button>
+                  )}
                 </div>
               </div>
             )}
-          </div>
-        </article>
+          </article>
+        )}
 
         {/* Step Navigation Footer */}
         <div className="flex items-center justify-between gap-4 pt-1 pb-8">
           <button
             type="button"
             disabled={!prevTarget}
-            onClick={handlePrev}
+            onClick={handlePrevStep}
             className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-medium border border-[var(--border-hairline)] bg-[var(--bg-surface)] hover:bg-[var(--bg-elevated)] text-[var(--text-primary)] rounded-[2px] transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
           >
             <ArrowLeft className="w-4 h-4" aria-hidden="true" />
-            <span>Previous</span>
+            <span>{t.workspace.previousStep}</span>
           </button>
 
           <button
             type="button"
             disabled={!isStepPassed}
-            onClick={handleNext}
+            onClick={handleNextStep}
             className="inline-flex items-center gap-2 px-6 py-2.5 text-sm font-semibold bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] text-white rounded-[2px] transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
           >
-            <span>{nextTarget ? 'Next Step' : 'Finish & Wrap Up'}</span>
+            <span>{nextTarget ? t.workspace.nextStep : t.workspace.finishWrapUp}</span>
             <ArrowRight className="w-4 h-4" aria-hidden="true" />
           </button>
         </div>
       </main>
 
-      {/* Desktop & Landscape Tablet Right AI Panel (~30%) */}
+      {/* Desktop & Landscape Tablet Right AI Panel */}
       <aside
-        aria-label="Side AI Tutor"
-        className="hidden lg:block border-l border-[var(--border-hairline)] bg-[var(--bg-surface)] h-[calc(100vh-3.25rem)] sticky top-[3.25rem]"
+        aria-label={t.tutor.title}
+        className="hidden lg:block border-l border-[var(--border-hairline)] bg-[var(--bg-surface)] h-[calc(100vh-5.5rem)] sticky top-[5.5rem]"
       >
         {renderTutorContent()}
       </aside>
@@ -1115,15 +1701,15 @@ export const Screen4Workspace: React.FC<Screen4WorkspaceProps> = ({
           className="lg:hidden fixed inset-0 z-50 bg-black/60 flex justify-start"
           role="dialog"
           aria-modal="true"
-          aria-label="History Drawer"
+          aria-label={t.workspace.historyTitle}
         >
           <div className="w-72 max-w-[85vw] h-full bg-[var(--bg-surface)] border-r border-[var(--border-hairline)] flex flex-col">
             <div className="h-11 px-3 border-b border-[var(--border-hairline)] flex items-center justify-end">
               <button
                 type="button"
                 onClick={() => setMobileHistoryOpen(false)}
-                aria-label="Close History Drawer"
-                className="p-1 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                aria-label={t.common.close}
+                className="p-1 text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -1139,16 +1725,16 @@ export const Screen4Workspace: React.FC<Screen4WorkspaceProps> = ({
           className="lg:hidden fixed inset-0 z-50 bg-black/60 flex flex-col justify-end"
           role="dialog"
           aria-modal="true"
-          aria-label="AI Tutor Drawer"
+          aria-label={t.tutor.title}
         >
-          <div className="h-[75vh] w-full bg-[var(--bg-surface)] border-t border-[var(--border-hairline)] flex flex-col">
+          <div className="h-[80vh] w-full bg-[var(--bg-surface)] border-t border-[var(--border-hairline)] flex flex-col">
             <div className="h-10 px-3 border-b border-[var(--border-hairline)] flex items-center justify-between">
-              <span className="font-mono text-xs text-[var(--text-muted)]">Side AI Tutor</span>
+              <span className="font-mono text-xs text-[var(--text-muted)]">{t.tutor.title}</span>
               <button
                 type="button"
                 onClick={() => setMobileAiOpen(false)}
-                aria-label="Close AI Tutor Drawer"
-                className="p-1 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                aria-label={t.common.close}
+                className="p-1 text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
