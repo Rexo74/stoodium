@@ -1,4 +1,4 @@
-import { handleStepImage, type ApiRequest, type ApiResponse } from '../_aiService';
+import { handleStepImage, type ApiRequest, type ApiResponse } from '../_aiService.js';
 
 export default async function handler(req: ApiRequest, res: ApiResponse) {
   return handleStepImage(req, res);
