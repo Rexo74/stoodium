@@ -16,7 +16,7 @@ const MODEL_NAME = 'gemini-4-hydrogen';
 
 class MissingApiKeyError extends Error {
   constructor() {
-    super('AI service is unavailable because the server API key is not configured.');
+    super('No Gemini API key found. Click "API Key" in the top bar to enter your own key, or try the offline sample decks.');
     this.name = 'MissingApiKeyError';
   }
 }
@@ -25,8 +25,15 @@ export function getConfiguredApiKey(): string | undefined {
   return process.env.GEMINI_API_KEY || process.env.API_KEY || undefined;
 }
 
-function createAiClient(): GoogleGenAI {
-  const apiKey = getConfiguredApiKey();
+function extractRequestApiKey(req?: ApiRequest): string | undefined {
+  const raw = req?.headers?.['x-gemini-api-key'];
+  const value = Array.isArray(raw) ? raw[0] : raw;
+  const trimmed = typeof value === 'string' ? value.trim() : '';
+  return trimmed || getConfiguredApiKey();
+}
+
+function createAiClient(req?: ApiRequest): GoogleGenAI {
+  const apiKey = extractRequestApiKey(req);
   if (!apiKey) {
     throw new MissingApiKeyError();
   }
@@ -66,10 +73,7 @@ async function callWithBackoff<T>(fn: () => Promise<T>, maxRetries = 2): Promise
 
 function handleApiError(res: ApiResponse, err: unknown) {
   if (err instanceof MissingApiKeyError) {
-    console.warn('Gemini request skipped: GEMINI_API_KEY is not set on the server.');
-    return res.status(503).json({
-      error: `${err.message} You can still use the built-in offline sample decks.`,
-    });
+    return res.status(503).json({ error: err.message });
   }
   console.error('Gemini API error:', err);
   if (isRateLimitError(err)) {
@@ -207,8 +211,8 @@ const stepSchema = {
   ],
 };
 
-export function handleHealth(_req: ApiRequest, res: ApiResponse) {
-  return res.status(200).json({ ok: true, hasKey: Boolean(getConfiguredApiKey()) });
+export function handleHealth(req: ApiRequest, res: ApiResponse) {
+  return res.status(200).json({ ok: true, hasKey: Boolean(extractRequestApiKey(req)) });
 }
 
 export async function handleMediaExtract(req: ApiRequest, res: ApiResponse) {
@@ -224,7 +228,7 @@ export async function handleMediaExtract(req: ApiRequest, res: ApiResponse) {
       return res.status(400).json({ error: 'Missing uploaded file data.' });
     }
 
-    const ai = createAiClient();
+    const ai = createAiClient(req);
     const prompt =
       targetField === 'kisi-kisi'
         ? 'Extract all exam blueprint / syllabus / kisi-kisi items from this document or image as a clean numbered or bulleted list. Preserve the exact original language and technical terms. Output only the extracted text.'
@@ -311,7 +315,7 @@ ${kisiKisi?.trim() ? kisiKisi.trim() : '(None provided — infer key syllabus le
 Materi / Student Notes:
 ${materi?.trim() ? materi.trim() : '(None provided — generate accurate foundational material directly from the subtopic and kisi-kisi, marking isExternalKnowledge: true.)'}`;
 
-    const ai = createAiClient();
+    const ai = createAiClient(req);
     const response = await callWithBackoff(() =>
       ai.models.generateContent({
         model: MODEL_NAME,
@@ -347,7 +351,7 @@ export async function handleStepImage(req: ApiRequest, res: ApiResponse) {
       return res.status(400).json({ error: 'Missing step details for visual generation.' });
     }
 
-    const ai = createAiClient();
+    const ai = createAiClient(req);
     const prompt = `Create a clean, high-contrast educational SVG diagram (width="800" height="450" viewBox="0 0 800 450") explaining this study step visually for a student.
 Subject: ${subjectCategory || 'General'}
 Headline: ${headline || ''}
@@ -403,7 +407,7 @@ export async function handleStepTransform(req: ApiRequest, res: ApiResponse) {
       return res.status(400).json({ error: 'Missing step or transform action.' });
     }
 
-    const ai = createAiClient();
+    const ai = createAiClient(req);
 
     if (action === 'split') {
       const response = await callWithBackoff(() =>
@@ -479,7 +483,7 @@ export async function handleTutor(req: ApiRequest, res: ApiResponse) {
       history?: Array<{ role: 'user' | 'assistant'; text: string }>;
     }>(req);
 
-    const ai = createAiClient();
+    const ai = createAiClient(req);
     const lengthRule = expand
       ? 'Provide a thorough, clear explanation (up to 250 words) with step-by-step reasoning.'
       : 'Keep your reply concise and focused: STRICTLY under 120 words.';
