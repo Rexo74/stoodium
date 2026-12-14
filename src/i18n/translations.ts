@@ -259,6 +259,19 @@ export interface Translations {
     recoveredFromWrong: string[];
     stepCompleted: string[];
   };
+  sessionHistory: {
+    title: string;
+    subtitle: string;
+    toggleLabel: string;
+    newSessionBtn: string;
+    searchPlaceholder: string;
+    emptyTitle: string;
+    emptyDesc: string;
+    noMatches: string;
+    completedBadge: string;
+    inProgressBadge: string;
+    stepsProgress: (done: number, total: number) => string;
+  };
 }
 
 export const TRANSLATIONS: Record<AppLanguage, Translations> = {
@@ -573,6 +586,19 @@ export const TRANSLATIONS: Record<AppLanguage, Translations> = {
         'Clean sweep! Keep this rhythm going into the next step.',
       ],
     },
+    sessionHistory: {
+      title: 'Subject History',
+      subtitle: 'Saved Study Sessions',
+      toggleLabel: 'Toggle subject & session history',
+      newSessionBtn: 'New Session',
+      searchPlaceholder: 'Search subjects or sessions...',
+      emptyTitle: 'No study sessions yet',
+      emptyDesc: 'Start a topic or open a sample deck — your sessions grouped by subject will appear here.',
+      noMatches: 'No matching sessions.',
+      completedBadge: 'Done',
+      inProgressBadge: 'Active',
+      stepsProgress: (done, total) => `${done}/${total} steps`,
+    },
   },
   id: {
     common: {
@@ -886,6 +912,19 @@ export const TRANSLATIONS: Record<AppLanguage, Translations> = {
         'Luar biasa! Jaga ritme belajar ini ke langkah selanjutnya.',
       ],
     },
+    sessionHistory: {
+      title: 'Riwayat Mapel',
+      subtitle: 'Sesi Belajar Tersimpan',
+      toggleLabel: 'Buka atau tutup riwayat sesi & mapel',
+      newSessionBtn: 'Sesi Baru',
+      searchPlaceholder: 'Cari mapel atau sesi belajar...',
+      emptyTitle: 'Belum ada sesi belajar',
+      emptyDesc: 'Mulai topik atau buka dek contoh — sesi belajar per mata pelajaran akan tersimpan di sini.',
+      noMatches: 'Tidak ada sesi yang cocok.',
+      completedBadge: 'Selesai',
+      inProgressBadge: 'Berlangsung',
+      stepsProgress: (done, total) => `${done}/${total} langkah`,
+    },
   },
   zh: {
     common: {
@@ -1188,6 +1227,19 @@ export const TRANSLATIONS: Record<AppLanguage, Translations> = {
         '5 道题全部完成——准备好进入下一个知识点了。',
         '干得漂亮！带着这份节奏继续下一步。',
       ],
+    },
+    sessionHistory: {
+      title: '学科学习记录',
+      subtitle: '已保存的学习会话',
+      toggleLabel: '打开或收起学科历史记录侧边栏',
+      newSessionBtn: '新建学习',
+      searchPlaceholder: '搜索学科或学习记录...',
+      emptyTitle: '暂无学习会话',
+      emptyDesc: '开始一个主题或打开示例卡片组——按学科整理的学习记录会保存在这里。',
+      noMatches: '没有匹配的学习记录。',
+      completedBadge: '已完成',
+      inProgressBadge: '进行中',
+      stepsProgress: (done, total) => `${done}/${total} 步`,
     },
   },
 };

@@ -42,7 +42,7 @@ export const Screen1LearningStyle: React.FC<Screen1LearningStyleProps> = ({
   };
 
   return (
-    <main className="min-h-[calc(100vh-5.5rem)] flex flex-col justify-between px-4 sm:px-8 py-6 sm:py-10 max-w-4xl mx-auto">
+    <main className="min-h-[calc(100vh-7.5rem)] flex flex-col justify-between px-4 sm:px-8 pt-6 pb-8 sm:py-8 max-w-4xl mx-auto">
       <div className="space-y-8 flex-1 flex flex-col justify-center">
         {hasActiveSession && onReturnToSession ? (
           <section className="flex justify-end">
@@ -160,7 +160,7 @@ export const Screen1LearningStyle: React.FC<Screen1LearningStyleProps> = ({
           </span>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
           {sampleDecks.map((deck) => {
             const stepCount = deck.rounds.reduce((sum, r) => sum + r.steps.length, 0);
             return (

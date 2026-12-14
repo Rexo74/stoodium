@@ -152,6 +152,53 @@ export function loadSessionRecords(): StudySession[] {
   }
 }
 
+export function renameSessionRecord(sessionId: string, newTitle: string): void {
+  const trimmed = newTitle.trim();
+  if (!trimmed) return;
+  try {
+    const records = loadSessionRecords();
+    const updated = records.map((s) =>
+      s.id === sessionId
+        ? { ...s, deck: { ...s.deck, deckTitle: trimmed }, updatedAt: Date.now() }
+        : s
+    );
+    window.localStorage.setItem(HISTORY_SESSIONS_KEY, JSON.stringify(updated));
+
+    const active = loadActiveSession();
+    if (active && active.id === sessionId) {
+      window.localStorage.setItem(
+        ACTIVE_SESSION_KEY,
+        JSON.stringify({
+          ...active,
+          deck: { ...active.deck, deckTitle: trimmed },
+          updatedAt: Date.now(),
+        })
+      );
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function deleteSessionRecord(sessionId: string): void {
+  try {
+    const records = loadSessionRecords();
+    const filtered = records.filter((s) => s.id !== sessionId);
+    window.localStorage.setItem(HISTORY_SESSIONS_KEY, JSON.stringify(filtered));
+
+    const active = loadActiveSession();
+    if (active && active.id === sessionId) {
+      if (filtered[0]) {
+        window.localStorage.setItem(ACTIVE_SESSION_KEY, JSON.stringify(filtered[0]));
+      } else {
+        window.localStorage.removeItem(ACTIVE_SESSION_KEY);
+      }
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 export function getSessionHistorySummaries(): SessionHistorySummary[] {
   return loadSessionRecords().map((s) => ({
     id: s.id,

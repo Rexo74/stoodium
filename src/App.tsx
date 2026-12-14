@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { SAMPLE_DECKS } from './data/sampleDecks';
 import {
   AppLanguage,
+  ChatThread,
   Deck,
   DemoUser,
   LearningStyle,
@@ -15,12 +16,16 @@ import {
 import { buildWeakStepsDeck, detectInAppWebView, getTotalStepsCount } from './utils/studyLogic';
 import { generateStudyDeck } from './utils/apiClient';
 import {
+  deleteSessionRecord,
   getSessionHistorySummaries,
   loadActiveSession,
+  loadChatThreads,
   loadDemoUser,
   loadLanguage,
   loadSessionRecords,
   loadTheme,
+  renameSessionRecord,
+  saveChatThreads,
   saveDemoUser,
   saveLanguage,
   saveSession,
@@ -40,6 +45,7 @@ import { TeacherStudio } from './components/TeacherStudio';
 import { ScratchpadDrawer } from './components/ScratchpadDrawer';
 import { JumpToStepDrawer } from './components/JumpToStepDrawer';
 import { CheatSheetModal } from './components/CheatSheetModal';
+import { LeftSessionHistorySidebar } from './components/LeftSessionHistorySidebar';
 
 type AppScreen = 'screen0' | 'screen1' | 'screen2' | 'screen3' | 'screen4' | 'screen5';
 
@@ -116,10 +122,26 @@ export default function App() {
     getSessionHistorySummaries()
   );
 
-  // Utility drawers
+  // Utility drawers, left Subject/Session History sidebar & AI Tutor threads
   const [scratchpadOpen, setScratchpadOpen] = useState(false);
   const [jumpOpen, setJumpOpen] = useState(false);
   const [cheatSheetOpen, setCheatSheetOpen] = useState(false);
+  const [leftHistoryOpen, setLeftHistoryOpen] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 1024 : true
+  );
+  const [chatThreads, setChatThreads] = useState<ChatThread[]>(() => loadChatThreads());
+  const [activeThreadId, setActiveThreadId] = useState<string | null>(() => {
+    const existing = loadChatThreads();
+    return existing[0]?.id ?? null;
+  });
+
+  const handlePersistChatThreads = (updater: (prev: ChatThread[]) => ChatThread[]) => {
+    setChatThreads((prev) => {
+      const next = updater(prev);
+      saveChatThreads(next);
+      return next;
+    });
+  };
 
   const t = getTranslations(language);
   const activeRole: UserRole = user?.role ?? guestRole;
@@ -349,9 +371,51 @@ export default function App() {
     const found = records.find((s) => s.id === sessionId);
     if (found) {
       setActiveSession(found);
+      setResumeCandidate(found);
       setWorkspaceMode('study');
       setScreen(found.isFinished ? 'screen5' : 'screen4');
     }
+  };
+
+  const handleRenameHistorySession = (sessionId: string, newTitle: string) => {
+    renameSessionRecord(sessionId, newTitle);
+    setHistorySummaries(getSessionHistorySummaries());
+    setActiveSession((prev) =>
+      prev && prev.id === sessionId
+        ? { ...prev, deck: { ...prev.deck, deckTitle: newTitle.trim() } }
+        : prev
+    );
+    setResumeCandidate((prev) =>
+      prev && prev.id === sessionId
+        ? { ...prev, deck: { ...prev.deck, deckTitle: newTitle.trim() } }
+        : prev
+    );
+  };
+
+  const handleDeleteHistorySession = (sessionId: string) => {
+    deleteSessionRecord(sessionId);
+    setHistorySummaries(getSessionHistorySummaries());
+    if (activeSession?.id === sessionId) {
+      const nextActive = loadActiveSession();
+      setActiveSession(nextActive);
+      setResumeCandidate(nextActive);
+      if (!nextActive && (screen === 'screen4' || screen === 'screen5')) {
+        setScreen('screen1');
+      }
+    } else {
+      setResumeCandidate(loadActiveSession());
+    }
+  };
+
+  const handleStartNewSessionFromHistory = () => {
+    setResumeCandidate(loadActiveSession());
+    setGuestRole('student');
+    if (user && user.role !== 'student') {
+      const updatedUser: DemoUser = { ...user, role: 'student' };
+      setUser(updatedUser);
+      saveDemoUser(updatedUser);
+    }
+    setScreen('screen1');
   };
 
   const handlePreviewTeacherPack = (pack: TeacherMaterialPack) => {
@@ -423,6 +487,8 @@ export default function App() {
         onSignOut={handleSignOut}
         isWorkspaceActive={isWorkspaceActive}
         progressPercent={progressPercent}
+        leftSidebarOpen={leftHistoryOpen}
+        onToggleLeftSidebar={() => setLeftHistoryOpen((prev) => !prev)}
         onOpenJumpDrawer={() => setJumpOpen(true)}
         onOpenScratchpad={() => setScratchpadOpen(true)}
         onOpenCheatSheet={() => setCheatSheetOpen(true)}
@@ -466,83 +532,113 @@ export default function App() {
         />
       )}
 
-      {/* Teacher Mode Workspace */}
-      {isUnlocked && screen !== 'screen0' && activeRole === 'teacher' && (
-        <TeacherStudio
-          language={language}
-          onStatusNotice={setStatusNotice}
-          onPreviewInStudentMode={handlePreviewTeacherPack}
-        />
-      )}
+      {/* Unlocked Views with Collapsible LEFT Subject & Study Session History Sidebar (Steps 1–3, Wrap-Up & Teacher) */}
+      {isUnlocked && screen !== 'screen0' && !(isStudentMode && screen === 'screen4') && (
+        <div className="flex items-start">
+          <LeftSessionHistorySidebar
+            language={language}
+            historySummaries={historySummaries}
+            activeSessionId={activeSession?.id ?? resumeCandidate?.id ?? null}
+            onSelectSession={handleSelectHistorySession}
+            onNewSession={handleStartNewSessionFromHistory}
+            onRenameSession={handleRenameHistorySession}
+            onDeleteSession={handleDeleteHistorySession}
+            isOpen={leftHistoryOpen}
+            onClose={() => setLeftHistoryOpen(false)}
+          />
 
-      {/* Student Mode Linear Workspace (starts directly at How do you learn?) */}
-      {isStudentMode && screen === 'screen1' && (
-        <Screen1LearningStyle
-          language={language}
-          learningStyleInput={learningStyleInput}
-          preferredStyle={preferredStyle}
-          onChangeInput={setLearningStyleInput}
-          onSelectChip={(style, label) => {
-            setPreferredStyle(style);
-            setLearningStyleInput(label);
-          }}
-          onStart={() => setScreen('screen2')}
-          resumeSession={resumeCandidate}
-          onResumeSession={handleResumeSession}
-          hasActiveSession={activeSession !== null}
-          onReturnToSession={() =>
-            setScreen(activeSession?.isFinished ? 'screen5' : 'screen4')
-          }
-          sampleDecks={SAMPLE_DECKS}
-          onLaunchSampleDeck={handleLaunchSampleDeck}
-        />
-      )}
+          <div className="flex-1 min-w-0">
+            {activeRole === 'teacher' && (
+              <TeacherStudio
+                language={language}
+                onStatusNotice={setStatusNotice}
+                onPreviewInStudentMode={handlePreviewTeacherPack}
+              />
+            )}
 
-      {isStudentMode && screen === 'screen2' && (
-        <Screen2SubjectDuration
-          language={language}
-          subjectCategory={subjectCategory}
-          customSubject={customSubject}
-          pacingMode={pacingMode}
-          onSelectSubject={setSubjectCategory}
-          onChangeCustomSubject={setCustomSubject}
-          onSelectPacing={setPacingMode}
-          onBack={() => setScreen('screen1')}
-          onContinue={() => setScreen('screen3')}
-          hasActiveSession={activeSession !== null}
-          onReturnToSession={() =>
-            setScreen(activeSession?.isFinished ? 'screen5' : 'screen4')
-          }
-        />
-      )}
+            {isStudentMode && screen === 'screen1' && (
+              <Screen1LearningStyle
+                language={language}
+                learningStyleInput={learningStyleInput}
+                preferredStyle={preferredStyle}
+                onChangeInput={setLearningStyleInput}
+                onSelectChip={(style, label) => {
+                  setPreferredStyle(style);
+                  setLearningStyleInput(label);
+                }}
+                onStart={() => setScreen('screen2')}
+                resumeSession={resumeCandidate}
+                onResumeSession={handleResumeSession}
+                hasActiveSession={activeSession !== null}
+                onReturnToSession={() =>
+                  setScreen(activeSession?.isFinished ? 'screen5' : 'screen4')
+                }
+                sampleDecks={SAMPLE_DECKS}
+                onLaunchSampleDeck={handleLaunchSampleDeck}
+              />
+            )}
 
-      {isStudentMode && screen === 'screen3' && (
-        <Screen3TopicMateri
-          language={language}
-          subjectCategory={subjectCategory}
-          subtopic={subtopic}
-          kisiKisi={kisiKisi}
-          materi={materi}
-          isGenerating={isGenerating}
-          errorMessage={generateError}
-          onChangeSubject={(subj) => {
-            setSubjectCategory(subj);
-            if (!['IPA', 'IPS', 'Bahasa', 'Matematika'].includes(subj)) {
-              setCustomSubject(subj);
-            }
-          }}
-          onChangeSubtopic={setSubtopic}
-          onChangeKisiKisi={setKisiKisi}
-          onChangeMateri={setMateri}
-          onBack={() => setScreen('screen2')}
-          onGenerate={handleGenerateCustomDeck}
-          onCancelGenerate={handleCancelGenerate}
-          onStatusNotice={setStatusNotice}
-          hasActiveSession={activeSession !== null}
-          onReturnToSession={() =>
-            setScreen(activeSession?.isFinished ? 'screen5' : 'screen4')
-          }
-        />
+            {isStudentMode && screen === 'screen2' && (
+              <Screen2SubjectDuration
+                language={language}
+                subjectCategory={subjectCategory}
+                customSubject={customSubject}
+                pacingMode={pacingMode}
+                onSelectSubject={setSubjectCategory}
+                onChangeCustomSubject={setCustomSubject}
+                onSelectPacing={setPacingMode}
+                onBack={() => setScreen('screen1')}
+                onContinue={() => setScreen('screen3')}
+                hasActiveSession={activeSession !== null}
+                onReturnToSession={() =>
+                  setScreen(activeSession?.isFinished ? 'screen5' : 'screen4')
+                }
+              />
+            )}
+
+            {isStudentMode && screen === 'screen3' && (
+              <Screen3TopicMateri
+                language={language}
+                subjectCategory={subjectCategory}
+                subtopic={subtopic}
+                kisiKisi={kisiKisi}
+                materi={materi}
+                isGenerating={isGenerating}
+                errorMessage={generateError}
+                onChangeSubject={(subj) => {
+                  setSubjectCategory(subj);
+                  if (!['IPA', 'IPS', 'Bahasa', 'Matematika'].includes(subj)) {
+                    setCustomSubject(subj);
+                  }
+                }}
+                onChangeSubtopic={setSubtopic}
+                onChangeKisiKisi={setKisiKisi}
+                onChangeMateri={setMateri}
+                onBack={() => setScreen('screen2')}
+                onGenerate={handleGenerateCustomDeck}
+                onCancelGenerate={handleCancelGenerate}
+                onStatusNotice={setStatusNotice}
+                hasActiveSession={activeSession !== null}
+                onReturnToSession={() =>
+                  setScreen(activeSession?.isFinished ? 'screen5' : 'screen4')
+                }
+              />
+            )}
+
+            {isStudentMode && screen === 'screen5' && activeSession && (
+              <Screen5WrapUp
+                language={language}
+                session={activeSession}
+                onDrillWeakSteps={handleDrillWeakSteps}
+                onOpenCheatSheet={() => setCheatSheetOpen(true)}
+                onNewSession={() => {
+                  setResumeCandidate(loadActiveSession());
+                  setScreen('screen1');
+                }}
+              />
+            )}
+          </div>
+        </div>
       )}
 
       {isStudentMode && screen === 'screen4' && activeSession && (
@@ -552,23 +648,19 @@ export default function App() {
           workspaceMode={workspaceMode}
           onChangeWorkspaceMode={setWorkspaceMode}
           historySummaries={historySummaries}
+          leftSidebarOpen={leftHistoryOpen}
+          onOpenLeftSidebar={() => setLeftHistoryOpen(true)}
+          onCloseLeftSidebar={() => setLeftHistoryOpen(false)}
           onUpdateSession={handleUpdateSession}
           onSelectHistorySession={handleSelectHistorySession}
+          onNewSession={handleStartNewSessionFromHistory}
+          onDeleteHistorySession={handleDeleteHistorySession}
           onFinishSession={handleFinishSession}
           onStatusNotice={setStatusNotice}
-        />
-      )}
-
-      {isStudentMode && screen === 'screen5' && activeSession && (
-        <Screen5WrapUp
-          language={language}
-          session={activeSession}
-          onDrillWeakSteps={handleDrillWeakSteps}
-          onOpenCheatSheet={() => setCheatSheetOpen(true)}
-          onNewSession={() => {
-            setResumeCandidate(loadActiveSession());
-            setScreen('screen1');
-          }}
+          chatThreads={chatThreads}
+          activeThreadId={activeThreadId}
+          onSelectThread={setActiveThreadId}
+          onPersistThreads={handlePersistChatThreads}
         />
       )}
 

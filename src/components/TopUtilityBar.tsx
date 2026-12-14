@@ -30,6 +30,8 @@ interface TopUtilityBarProps {
   onSignOut: () => void;
   isWorkspaceActive: boolean;
   progressPercent?: number;
+  leftSidebarOpen?: boolean;
+  onToggleLeftSidebar?: () => void;
   onOpenJumpDrawer?: () => void;
   onOpenScratchpad?: () => void;
   onOpenCheatSheet?: () => void;
@@ -63,6 +65,8 @@ export const TopUtilityBar: React.FC<TopUtilityBarProps> = ({
   onSignOut,
   isWorkspaceActive,
   progressPercent = 0,
+  leftSidebarOpen = false,
+  onToggleLeftSidebar,
   onOpenJumpDrawer,
   onOpenScratchpad,
   onOpenCheatSheet,
@@ -116,6 +120,42 @@ export const TopUtilityBar: React.FC<TopUtilityBarProps> = ({
 
       <div className="min-h-12 px-3 sm:px-6 py-1.5 flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2 sm:gap-3 min-w-0">
+          {user && onToggleLeftSidebar && (
+            <button
+              type="button"
+              onClick={onToggleLeftSidebar}
+              aria-expanded={leftSidebarOpen}
+              aria-label={t.sessionHistory.toggleLabel}
+              title={t.sessionHistory.title}
+              className={`w-8 h-8 rounded-full inline-flex items-center justify-center border transition-colors shrink-0 cursor-pointer ${
+                leftSidebarOpen
+                  ? 'bg-[var(--bg-elevated)] border-[var(--accent-primary)] text-[var(--text-primary)]'
+                  : 'bg-[var(--bg-elevated)] border-[var(--border-hairline)] text-[var(--text-primary)] hover:border-[var(--accent-primary)]'
+              }`}
+            >
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <line
+                  x1="3"
+                  y1="5.75"
+                  x2="13"
+                  y2="5.75"
+                  stroke="currentColor"
+                  strokeWidth="1.9"
+                  strokeLinecap="round"
+                />
+                <line
+                  x1="3"
+                  y1="10.25"
+                  x2="13"
+                  y2="10.25"
+                  stroke="currentColor"
+                  strokeWidth="1.9"
+                  strokeLinecap="round"
+                />
+              </svg>
+            </button>
+          )}
+
           {isWorkspaceActive && onExitToStart ? (
             <button
               type="button"

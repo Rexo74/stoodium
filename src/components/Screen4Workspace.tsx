@@ -49,7 +49,6 @@ import {
   StatusCallback,
   transformStudyStep,
 } from '../utils/apiClient';
-import { loadChatThreads, saveChatThreads } from '../utils/storage';
 import { getTranslations } from '../i18n/translations';
 import { getProximityColor } from './ProcessStepper';
 import { RichText } from './RichText';
@@ -60,12 +59,21 @@ interface Screen4WorkspaceProps {
   workspaceMode: 'study' | 'quiz';
   onChangeWorkspaceMode: (mode: 'study' | 'quiz') => void;
   historySummaries: SessionHistorySummary[];
+  leftSidebarOpen: boolean;
+  onOpenLeftSidebar: () => void;
+  onCloseLeftSidebar: () => void;
   onUpdateSession: (
     updated: StudySession | ((prev: StudySession) => StudySession)
   ) => void;
   onSelectHistorySession: (sessionId: string) => void;
+  onNewSession: () => void;
+  onDeleteHistorySession: (sessionId: string) => void;
   onFinishSession: () => void;
   onStatusNotice: StatusCallback;
+  chatThreads: ChatThread[];
+  activeThreadId: string | null;
+  onSelectThread: (threadId: string | null) => void;
+  onPersistThreads: (updater: (prev: ChatThread[]) => ChatThread[]) => void;
 }
 
 const STYLE_CYCLE: LearningStyle[] = ['Hands-On', 'Visual', 'Analogy', 'Exam Drill'];
@@ -76,10 +84,19 @@ export const Screen4Workspace: React.FC<Screen4WorkspaceProps> = ({
   workspaceMode,
   onChangeWorkspaceMode,
   historySummaries,
+  leftSidebarOpen,
+  onOpenLeftSidebar,
+  onCloseLeftSidebar,
   onUpdateSession,
   onSelectHistorySession,
+  onNewSession,
+  onDeleteHistorySession,
   onFinishSession,
   onStatusNotice,
+  chatThreads,
+  activeThreadId,
+  onSelectThread: setActiveThreadId,
+  onPersistThreads: persistThreads,
 }) => {
   const t = getTranslations(language);
   const { deck, currentRoundIndex, currentStepIndex, outcomes, completedStepIds, pacingMode } =
@@ -98,18 +115,12 @@ export const Screen4Workspace: React.FC<Screen4WorkspaceProps> = ({
   const [tutorInput, setTutorInput] = useState('');
   const [isTutorLoading, setIsTutorLoading] = useState(false);
   const [tutorError, setTutorError] = useState<string | null>(null);
-  const [chatThreads, setChatThreads] = useState<ChatThread[]>(() => loadChatThreads());
-  const [activeThreadId, setActiveThreadId] = useState<string | null>(() => {
-    const existing = loadChatThreads();
-    return existing[0]?.id ?? null;
-  });
   const [chatHistoryOpen, setChatHistoryOpen] = useState(true);
   const [renamingThreadId, setRenamingThreadId] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState('');
   const [dismissedMotivationKey, setDismissedMotivationKey] = useState<string | null>(null);
 
-  // Mobile drawers
-  const [mobileHistoryOpen, setMobileHistoryOpen] = useState(false);
+  // Mobile AI drawer
   const [mobileAiOpen, setMobileAiOpen] = useState(false);
 
   // Sprint 30s rapid recall timer
@@ -139,12 +150,10 @@ export const Screen4Workspace: React.FC<Screen4WorkspaceProps> = ({
     if (match) {
       setActiveThreadId(match.id);
     } else {
-      setActiveThreadId((prev) => {
-        // Keep a thread if it has messages or belongs to this step; otherwise detach cleanly
-        const current = chatThreads.find((th) => th.id === prev);
-        if (current && current.messages.length === 0 && !current.stepId) return prev;
-        return null;
-      });
+      const current = chatThreads.find((th) => th.id === activeThreadId);
+      if (!(current && current.messages.length === 0 && !current.stepId)) {
+        setActiveThreadId(null);
+      }
     }
   }, [currentStep?.id]);
 
@@ -252,14 +261,6 @@ export const Screen4Workspace: React.FC<Screen4WorkspaceProps> = ({
     motivationState && motivationState.key !== dismissedMotivationKey
       ? motivationState
       : null;
-
-  const persistThreads = (updater: (prev: ChatThread[]) => ChatThread[]) => {
-    setChatThreads((prev) => {
-      const next = updater(prev);
-      saveChatThreads(next);
-      return next;
-    });
-  };
 
   const handleCreateNewChat = () => {
     const newThread: ChatThread = {
@@ -431,7 +432,9 @@ export const Screen4Workspace: React.FC<Screen4WorkspaceProps> = ({
       updatedAt: Date.now(),
     }));
     onChangeWorkspaceMode('study');
-    setMobileHistoryOpen(false);
+    if (window.innerWidth < 1024) {
+      onCloseLeftSidebar();
+    }
   };
 
   const replaceCurrentStep = (newSteps: StudyStep[]) => {
@@ -797,16 +800,17 @@ export const Screen4Workspace: React.FC<Screen4WorkspaceProps> = ({
 
   const renderHistoryRailContent = () => (
     <div className="flex flex-col h-full">
-      <div className="px-3 py-2.5 border-b border-[var(--border-hairline)] flex items-center justify-between">
-        <span className="font-display text-xs font-bold text-[var(--text-primary)]">
+      <div className="px-3 py-2.5 border-b border-[var(--border-hairline)] flex items-center justify-between gap-2">
+        <span className="font-display text-xs font-bold text-[var(--text-primary)] truncate">
           {t.workspace.historyTitle}
         </span>
-        <span className="font-mono text-[11px] text-[var(--text-muted)] tabular-nums">
+        <span className="font-mono text-[11px] text-[var(--text-muted)] tabular-nums shrink-0">
           {completedStepIds.length}/{totalSteps}
         </span>
       </div>
 
       <div className="flex-1 overflow-y-auto divide-y divide-[var(--border-hairline)]">
+        {/* Current Active Session Steps */}
         <div className="p-2 space-y-1">
           <div className="px-1 py-1 font-mono text-[11px] text-[var(--text-muted)]">
             {t.workspace.currentSteps}
@@ -856,87 +860,70 @@ export const Screen4Workspace: React.FC<Screen4WorkspaceProps> = ({
           ))}
         </div>
 
-        {/* Persistent ChatGPT-Style AI Chat History in Left Rail */}
+        {/* Saved Study Sessions by Subject (separate from AI Tutor Chat) */}
         <div className="p-2 space-y-1.5">
           <div className="px-1 py-1 flex items-center justify-between gap-1">
             <span className="font-mono text-[11px] text-[var(--text-muted)]">
-              {t.tutor.chatHistoryTitle} ({chatThreads.length})
+              {t.sessionHistory.title} ({historySummaries.length})
             </span>
             <button
               type="button"
               onClick={() => {
-                handleCreateNewChat();
-                setChatHistoryOpen(true);
-                setMobileHistoryOpen(false);
-                setMobileAiOpen(true);
+                onNewSession();
+                if (window.innerWidth < 1024) onCloseLeftSidebar();
               }}
               className="font-mono text-[10px] font-semibold text-[var(--accent-primary)] hover:underline cursor-pointer"
             >
-              + {t.tutor.newChatBtn}
+              + {t.sessionHistory.newSessionBtn}
             </button>
           </div>
-          {chatThreads.length === 0 ? (
-            <p className="px-1 py-1 text-[11px] text-[var(--text-muted)] leading-snug">
-              {t.tutor.noThreads}
-            </p>
-          ) : (
-            <div className="space-y-1 max-h-44 overflow-y-auto">
-              {chatThreads.slice(0, 8).map((th) => {
-                const isSelected = th.id === activeThreadId;
-                return (
+
+          <div className="space-y-1">
+            {historySummaries.map((h) => {
+              const isActiveSess = h.id === session.id;
+              return (
+                <div
+                  key={h.id}
+                  className={`px-2 py-1.5 text-xs rounded-[2px] border transition-colors flex items-start justify-between gap-1.5 ${
+                    isActiveSess
+                      ? 'bg-[var(--bg-elevated)] border-[var(--accent-primary)]'
+                      : 'bg-transparent border-transparent hover:bg-[var(--bg-elevated)]'
+                  }`}
+                >
                   <button
-                    key={th.id}
                     type="button"
                     onClick={() => {
-                      setActiveThreadId(th.id);
-                      setMobileHistoryOpen(false);
-                      setMobileAiOpen(true);
+                      onSelectHistorySession(h.id);
+                      if (window.innerWidth < 1024) onCloseLeftSidebar();
                     }}
-                    className={`w-full text-left px-2 py-1.5 text-xs rounded-[2px] border transition-colors cursor-pointer ${
-                      isSelected
-                        ? 'bg-[var(--bg-elevated)] border-[var(--accent-primary)] text-[var(--text-primary)] font-medium'
-                        : 'bg-transparent border-transparent hover:bg-[var(--bg-elevated)] text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-                    }`}
+                    className="flex-1 text-left min-w-0 cursor-pointer"
                   >
-                    <div className="truncate">{th.title}</div>
+                    <div className="font-mono text-[10px] uppercase tracking-wide text-[var(--accent-primary)] truncate">
+                      {h.subjectCategory}
+                    </div>
+                    <div className="truncate font-medium text-[var(--text-primary)]">
+                      {h.deckTitle}
+                    </div>
                     <div className="font-mono text-[10px] text-[var(--text-muted)] tabular-nums">
-                      {th.messages.length} msgs
+                      {t.sessionHistory.stepsProgress(h.completedCount, h.totalSteps)}
                     </div>
                   </button>
-                );
-              })}
-            </div>
-          )}
-        </div>
 
-        {historySummaries.length > 1 && (
-          <div className="p-2 space-y-1">
-            <div className="px-1 py-1 font-mono text-[11px] text-[var(--text-muted)]">
-              {t.workspace.pastSessions}
-            </div>
-            {historySummaries
-              .filter((h) => h.id !== session.id)
-              .slice(0, 5)
-              .map((h) => (
-                <button
-                  key={h.id}
-                  type="button"
-                  onClick={() => {
-                    onSelectHistorySession(h.id);
-                    setMobileHistoryOpen(false);
-                  }}
-                  className="w-full text-left px-2 py-1.5 text-xs rounded-[2px] hover:bg-[var(--bg-elevated)] text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
-                >
-                  <div className="truncate font-medium text-[var(--text-primary)]">
-                    {h.deckTitle}
-                  </div>
-                  <div className="font-mono text-[10px] tabular-nums">
-                    {h.completedCount}/{h.totalSteps}
-                  </div>
-                </button>
-              ))}
+                  {!isActiveSess && (
+                    <button
+                      type="button"
+                      onClick={() => onDeleteHistorySession(h.id)}
+                      aria-label={t.common.delete}
+                      className="p-1 text-[var(--text-muted)] hover:text-[var(--accent-fail)] cursor-pointer shrink-0"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                    </button>
+                  )}
+                </div>
+              );
+            })}
           </div>
-        )}
+        </div>
       </div>
     </div>
   );
@@ -1223,20 +1210,28 @@ export const Screen4Workspace: React.FC<Screen4WorkspaceProps> = ({
     '';
 
   return (
-    <div className="min-h-[calc(100vh-5.5rem)] flex flex-col lg:grid lg:grid-cols-[224px_minmax(0,1fr)_340px] xl:grid-cols-[240px_minmax(0,1fr)_380px]">
-      {/* Desktop & Landscape Tablet Left History Strip */}
-      <aside
-        aria-label={t.workspace.historyTitle}
-        className="hidden lg:block border-r border-[var(--border-hairline)] bg-[var(--bg-surface)] h-[calc(100vh-5.5rem)] sticky top-[5.5rem]"
-      >
-        {renderHistoryRailContent()}
-      </aside>
+    <div
+      className={`min-h-[calc(100vh-7.25rem)] flex flex-col ${
+        leftSidebarOpen
+          ? 'lg:grid lg:grid-cols-[248px_minmax(0,1fr)_340px] xl:grid-cols-[268px_minmax(0,1fr)_380px]'
+          : 'lg:grid lg:grid-cols-[minmax(0,1fr)_340px] xl:grid-cols-[minmax(0,1fr)_380px]'
+      }`}
+    >
+      {/* Desktop & Landscape Tablet Left Subject & Step History Strip */}
+      {leftSidebarOpen && (
+        <aside
+          aria-label={t.sessionHistory.title}
+          className="hidden lg:block border-r border-[var(--border-hairline)] bg-[var(--bg-surface)] h-[calc(100vh-7.25rem)] sticky top-[7.25rem]"
+        >
+          {renderHistoryRailContent()}
+        </aside>
+      )}
 
       {/* Mobile & Portrait Tablet Drawer Bar */}
       <div className="lg:hidden border-b border-[var(--border-hairline)] bg-[var(--bg-surface)] px-4 py-2 flex items-center justify-between gap-2">
         <button
           type="button"
-          onClick={() => setMobileHistoryOpen(true)}
+          onClick={onOpenLeftSidebar}
           className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium border border-[var(--border-hairline)] rounded-[2px] text-[var(--text-primary)] cursor-pointer"
         >
           <HistoryIcon className="w-3.5 h-3.5 text-[var(--text-muted)]" />
@@ -1814,24 +1809,27 @@ export const Screen4Workspace: React.FC<Screen4WorkspaceProps> = ({
       {/* Desktop & Landscape Tablet Right AI Panel */}
       <aside
         aria-label={t.tutor.title}
-        className="hidden lg:block border-l border-[var(--border-hairline)] bg-[var(--bg-surface)] h-[calc(100vh-5.5rem)] sticky top-[5.5rem]"
+        className="hidden lg:block border-l border-[var(--border-hairline)] bg-[var(--bg-surface)] h-[calc(100vh-7.25rem)] sticky top-[7.25rem]"
       >
         {renderTutorContent()}
       </aside>
 
-      {/* Mobile & Portrait Tablet History Drawer */}
-      {mobileHistoryOpen && (
+      {/* Mobile & Portrait Tablet Left History Drawer */}
+      {leftSidebarOpen && (
         <div
           className="lg:hidden fixed inset-0 z-50 bg-black/60 flex justify-start"
           role="dialog"
           aria-modal="true"
-          aria-label={t.workspace.historyTitle}
+          aria-label={t.sessionHistory.title}
         >
           <div className="w-72 max-w-[85vw] h-full bg-[var(--bg-surface)] border-r border-[var(--border-hairline)] flex flex-col">
-            <div className="h-11 px-3 border-b border-[var(--border-hairline)] flex items-center justify-end">
+            <div className="h-11 px-3 border-b border-[var(--border-hairline)] flex items-center justify-between">
+              <span className="font-mono text-xs text-[var(--text-muted)]">
+                {t.sessionHistory.title}
+              </span>
               <button
                 type="button"
-                onClick={() => setMobileHistoryOpen(false)}
+                onClick={onCloseLeftSidebar}
                 aria-label={t.common.close}
                 className="p-1 text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
               >
@@ -1840,6 +1838,12 @@ export const Screen4Workspace: React.FC<Screen4WorkspaceProps> = ({
             </div>
             <div className="flex-1 min-h-0">{renderHistoryRailContent()}</div>
           </div>
+          <button
+            type="button"
+            aria-label={t.common.close}
+            onClick={onCloseLeftSidebar}
+            className="flex-1 cursor-default"
+          />
         </div>
       )}
 
