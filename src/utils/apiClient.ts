@@ -26,12 +26,31 @@ export function setUserApiKey(key: string): void {
 }
 
 function formatHttpError(status: number, dataError?: string): string {
-  if (dataError) return dataError;
+  if (dataError) {
+    const trimmed = dataError.trim();
+    if (trimmed.startsWith('{')) {
+      try {
+        const parsed = JSON.parse(trimmed) as { error?: { message?: string } };
+        if (parsed?.error?.message) {
+          if (/high demand|UNAVAILABLE/i.test(parsed.error.message)) {
+            return 'AI servers are temporarily busy. Please try again in a few seconds.';
+          }
+          return parsed.error.message;
+        }
+      } catch {
+        // ignore JSON parse errors
+      }
+    }
+    return dataError;
+  }
   if (status === 413) {
     return 'Uploaded file is too large for the server. Try a smaller image or PDF under 3 MB.';
   }
   if (status === 504) {
     return 'Server took too long to respond. Try Sprint pacing mode or shorter notes.';
+  }
+  if (status === 503) {
+    return 'AI servers are temporarily busy. Please try again in a few seconds.';
   }
   if (status === 429) {
     return 'API rate limit reached. Wait a few seconds and try again.';
@@ -77,18 +96,26 @@ async function postWithRetry<T>(
           signal: controller.signal,
         });
 
-        if (res.status === 429 && attempt < maxClientRetries) {
+        const data = await res.json().catch(() => ({}));
+        const dataError = (data as { error?: string }).error;
+        const isMissingKey =
+          res.status === 503 && /No Gemini API key found/i.test(dataError || '');
+
+        if ((res.status === 429 || (res.status === 503 && !isMissingKey)) && attempt < maxClientRetries) {
           attempt++;
-          const waitSeconds = 3;
-          onStatus?.(`Rate limit hit—retrying in ${waitSeconds}s`);
+          const waitSeconds = res.status === 429 ? 3 : 2;
+          onStatus?.(
+            res.status === 429
+              ? `Rate limit hit—retrying in ${waitSeconds}s`
+              : `AI servers busy—retrying in ${waitSeconds}s`
+          );
           await new Promise((resolve) => setTimeout(resolve, waitSeconds * 1000));
           onStatus?.(null);
           continue;
         }
 
-        const data = await res.json().catch(() => ({}));
         if (!res.ok) {
-          const msg = formatHttpError(res.status, (data as { error?: string }).error);
+          const msg = formatHttpError(res.status, dataError);
           throw new Error(msg);
         }
         return data as T;

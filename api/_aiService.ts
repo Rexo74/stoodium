@@ -12,7 +12,7 @@ export interface ApiResponse {
   setHeader?(name: string, value: string): unknown;
 }
 
-const MODEL_NAME = 'gemini-4-hydrogen';
+const MODEL_NAME = 'gemini-3.5-flash-lite';
 
 class MissingApiKeyError extends Error {
   constructor() {
@@ -47,8 +47,8 @@ function createAiClient(req?: ApiRequest): GoogleGenAI {
   });
 }
 
-const PRIMARY_MODEL = 'gemini-4-hydrogen';
-const FAST_FALLBACK_MODEL = 'gemini-3.5-flash-lite';
+const FAST_PRIMARY_MODEL = 'gemini-3.5-flash-lite';
+const SECONDARY_MODEL = 'gemini-4-hydrogen';
 
 function isTransientError(err: unknown): boolean {
   if (!err || typeof err !== 'object') return false;
@@ -70,13 +70,19 @@ function isRateLimitError(err: unknown): boolean {
 
 function extractReadableErrorMessage(err: unknown): string {
   const raw = err instanceof Error ? err.message : String(err || 'Unexpected server error');
-  try {
-    const parsed = JSON.parse(raw) as { error?: { message?: string; code?: number } };
-    if (parsed?.error?.message) {
-      return parsed.error.message;
+  const jsonStart = raw.indexOf('{');
+  const jsonEnd = raw.lastIndexOf('}');
+  if (jsonStart !== -1 && jsonEnd > jsonStart) {
+    try {
+      const parsed = JSON.parse(raw.slice(jsonStart, jsonEnd + 1)) as {
+        error?: { message?: string; code?: number };
+      };
+      if (parsed?.error?.message) {
+        return parsed.error.message;
+      }
+    } catch {
+      // not valid JSON
     }
-  } catch {
-    // not JSON
   }
   return raw;
 }
@@ -103,43 +109,42 @@ async function generateWithFallback(
     responseMimeType?: string;
     responseSchema?: unknown;
   },
-  primaryTimeoutMs = 20000
+  primaryTimeoutMs = 18000
 ) {
   const baseConfig: Record<string, unknown> = {};
   if (params.systemInstruction) baseConfig.systemInstruction = params.systemInstruction;
   if (params.responseMimeType) baseConfig.responseMimeType = params.responseMimeType;
   if (params.responseSchema) baseConfig.responseSchema = params.responseSchema;
 
-  try {
-    return await withTimeout(
+  const callModel = (model: string, thinkingLevel: ThinkingLevel, timeoutMs: number) =>
+    withTimeout(
       ai.models.generateContent({
-        model: PRIMARY_MODEL,
+        model,
         contents: params.contents as never,
         config: {
           ...baseConfig,
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          thinkingConfig: { thinkingLevel },
         } as never,
       }),
-      primaryTimeoutMs,
-      PRIMARY_MODEL
+      timeoutMs,
+      model
     );
+
+  try {
+    return await callModel(FAST_PRIMARY_MODEL, ThinkingLevel.LOW, primaryTimeoutMs);
   } catch (err) {
     if (!isTransientError(err)) {
       throw err;
     }
-    // Failover to fast free-tier flash-lite model when primary is busy (503/429) or slow
-    return await withTimeout(
-      ai.models.generateContent({
-        model: FAST_FALLBACK_MODEL,
-        contents: params.contents as never,
-        config: {
-          ...baseConfig,
-          thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
-        } as never,
-      }),
-      25000,
-      FAST_FALLBACK_MODEL
-    );
+    try {
+      return await callModel(SECONDARY_MODEL, ThinkingLevel.LOW, 20000);
+    } catch (secondErr) {
+      if (!isTransientError(secondErr)) {
+        throw secondErr;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 1200));
+      return await callModel(FAST_PRIMARY_MODEL, ThinkingLevel.MINIMAL, 16000);
+    }
   }
 }
 
@@ -155,13 +160,14 @@ function handleApiError(res: ApiResponse, err: unknown) {
       code: 429,
     });
   }
+  const rawMsg = err instanceof Error ? err.message : String(err || '');
   const readable = extractReadableErrorMessage(err);
-  if (/API_KEY_INVALID|API key not valid|PERMISSION_DENIED/i.test(readable)) {
+  if (/API_KEY_INVALID|API key not valid|PERMISSION_DENIED/i.test(`${rawMsg} ${readable}`)) {
     return res.status(401).json({
       error: 'Invalid Gemini API key. Check your key in the top-right "API Key" button.',
     });
   }
-  if (/high demand|UNAVAILABLE|503/i.test(readable)) {
+  if (/high demand|UNAVAILABLE|503|timed out/i.test(`${rawMsg} ${readable}`)) {
     return res.status(503).json({
       error: 'AI servers are temporarily busy. Please try again in a few seconds.',
     });
@@ -453,8 +459,8 @@ RULES:
 1. LANGUAGE MATCH: Detect the primary language of the user's Topic / Kisi-Kisi / Materi (Bahasa Indonesia, English, or mixed Indonesian + English technical terms) and write the ENTIRE deck in that exact language.
 2. SPEED & CONCISENESS: Be concise and direct so the deck builds fast. Keep strings crisp.
 3. ROUND GROUPING: Follow the exact round/step count in the pacing instruction.
-4. MATH FORMATTING: Wrap mathematical equations and expressions in $...$ (inline) or $$...$$ (block) LaTeX notation so they render cleanly.
-5. VISUAL OVERVIEW (Gambaran Materi): Every step MUST include a crisp text/ASCII comparison grid, flow diagram, or structured equation layout inside \`visualOverview\`.
+4. MATH FORMATTING: Wrap mathematical equations and expressions in \`body\`, \`praktekAction\`, and \`check\` using $...$ (inline) or $$...$$ (block) LaTeX notation so they render cleanly. Do NOT use $ or $$ delimiters in \`headline\`, \`roundTitle\`, \`kisiKisiTarget\`, or \`visualOverview\` (use plain readable Unicode symbols there).
+5. VISUAL OVERVIEW (Gambaran Materi): Every step MUST include a crisp plain-text/ASCII comparison grid, flow diagram, or structured equation layout inside \`visualOverview\` without raw LaTeX $ delimiters.
 6. SOURCE GROUNDING: If \`materi\` is provided, quote a brief matching excerpt in \`sourceNoteSnippet\` and set \`isExternalKnowledge: false\`. Otherwise set \`sourceNoteSnippet\` to a short curriculum note and \`isExternalKnowledge: true\`.
 7. STYLE & CHECKS: Tailor \`body\` and \`praktekAction\` to ${preferredStyle || 'Visual'} ("${learningStyleInput || ''}"). Every \`check\` must have 4 distinct options, \`correctIndex\` (0-3), and a brief \`trapExplanation\`.
 8. ${pacingInstruction}
