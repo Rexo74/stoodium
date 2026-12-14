@@ -12,10 +12,21 @@ const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT) || 3000;
 const MODEL_NAME = 'gemini-4-hydrogen';
 
+class MissingApiKeyError extends Error {
+  constructor() {
+    super('AI service is unavailable because the server API key is not configured.');
+    this.name = 'MissingApiKeyError';
+  }
+}
+
+function getConfiguredApiKey(): string | undefined {
+  return process.env.GEMINI_API_KEY || process.env.API_KEY || undefined;
+}
+
 function createAiClient(): GoogleGenAI {
-  const apiKey = process.env.GEMINI_API_KEY;
+  const apiKey = getConfiguredApiKey();
   if (!apiKey) {
-    throw new Error('GEMINI_API_KEY is not configured on the server.');
+    throw new MissingApiKeyError();
   }
   return new GoogleGenAI({
     apiKey,
@@ -52,6 +63,12 @@ async function callWithBackoff<T>(fn: () => Promise<T>, maxRetries = 2): Promise
 }
 
 function handleApiError(res: Response, err: unknown) {
+  if (err instanceof MissingApiKeyError) {
+    console.warn('Gemini request skipped: GEMINI_API_KEY is not set on the server.');
+    return res.status(503).json({
+      error: `${err.message} You can still use the built-in offline sample decks.`,
+    });
+  }
   console.error('Gemini API error:', err);
   if (isRateLimitError(err)) {
     return res.status(429).json({
@@ -61,8 +78,7 @@ function handleApiError(res: Response, err: unknown) {
     });
   }
   const message = err instanceof Error ? err.message : 'Unexpected server error';
-  const status = message.includes('GEMINI_API_KEY') ? 500 : 502;
-  return res.status(status).json({ error: message });
+  return res.status(502).json({ error: message });
 }
 
 const deckSchema = {
@@ -170,7 +186,7 @@ async function startServer() {
   app.use(express.json({ limit: '15mb' }));
 
   app.get('/api/health', (_req: Request, res: Response) => {
-    res.json({ ok: true, hasKey: Boolean(process.env.GEMINI_API_KEY) });
+    res.json({ ok: true, hasKey: Boolean(getConfiguredApiKey()) });
   });
 
   app.post('/api/media/extract', async (req: Request, res: Response) => {
