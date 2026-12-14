@@ -2,6 +2,29 @@ import { Deck, LearningStyle, PacingMode, StudyStep, TutorMessage } from '../typ
 
 export type StatusCallback = (message: string | null) => void;
 
+const USER_KEY_STORAGE = 'studium_user_gemini_key';
+
+export function getUserApiKey(): string {
+  try {
+    return window.localStorage.getItem(USER_KEY_STORAGE) || '';
+  } catch {
+    return '';
+  }
+}
+
+export function setUserApiKey(key: string): void {
+  try {
+    const cleaned = key.trim();
+    if (cleaned) {
+      window.localStorage.setItem(USER_KEY_STORAGE, cleaned);
+    } else {
+      window.localStorage.removeItem(USER_KEY_STORAGE);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
 async function postWithRetry<T>(
   url: string,
   payload: unknown,
@@ -26,9 +49,15 @@ async function postWithRetry<T>(
     }
 
     try {
+      const userApiKey = getUserApiKey();
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (userApiKey) {
+        headers['x-gemini-api-key'] = userApiKey;
+      }
+
       const res = await fetch(url, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify(payload),
         signal: controller.signal,
       });
