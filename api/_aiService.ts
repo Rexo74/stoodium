@@ -47,6 +47,20 @@ function createAiClient(req?: ApiRequest): GoogleGenAI {
   });
 }
 
+const PRIMARY_MODEL = 'gemini-4-hydrogen';
+const FAST_FALLBACK_MODEL = 'gemini-3.5-flash-lite';
+
+function isTransientError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const msg = (err as { message?: string }).message || '';
+  const status = (err as { status?: number }).status;
+  return (
+    status === 429 ||
+    status === 503 ||
+    /429|503|RESOURCE_EXHAUSTED|UNAVAILABLE|rate limit|high demand|timed out/i.test(msg)
+  );
+}
+
 function isRateLimitError(err: unknown): boolean {
   if (!err || typeof err !== 'object') return false;
   const msg = (err as { message?: string }).message || '';
@@ -54,20 +68,78 @@ function isRateLimitError(err: unknown): boolean {
   return status === 429 || /429|RESOURCE_EXHAUSTED|rate limit/i.test(msg);
 }
 
-async function callWithBackoff<T>(fn: () => Promise<T>, maxRetries = 2): Promise<T> {
-  let attempt = 0;
-  while (true) {
-    try {
-      return await fn();
-    } catch (err) {
-      if (isRateLimitError(err) && attempt < maxRetries) {
-        attempt++;
-        const delayMs = 2000 * attempt;
-        await new Promise((resolve) => setTimeout(resolve, delayMs));
-        continue;
-      }
+function extractReadableErrorMessage(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err || 'Unexpected server error');
+  try {
+    const parsed = JSON.parse(raw) as { error?: { message?: string; code?: number } };
+    if (parsed?.error?.message) {
+      return parsed.error.message;
+    }
+  } catch {
+    // not JSON
+  }
+  return raw;
+}
+
+async function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`${label} timed out`)), ms);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+async function generateWithFallback(
+  ai: GoogleGenAI,
+  params: {
+    contents: unknown;
+    systemInstruction?: string;
+    responseMimeType?: string;
+    responseSchema?: unknown;
+  },
+  primaryTimeoutMs = 20000
+) {
+  const baseConfig: Record<string, unknown> = {};
+  if (params.systemInstruction) baseConfig.systemInstruction = params.systemInstruction;
+  if (params.responseMimeType) baseConfig.responseMimeType = params.responseMimeType;
+  if (params.responseSchema) baseConfig.responseSchema = params.responseSchema;
+
+  try {
+    return await withTimeout(
+      ai.models.generateContent({
+        model: PRIMARY_MODEL,
+        contents: params.contents as never,
+        config: {
+          ...baseConfig,
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+        } as never,
+      }),
+      primaryTimeoutMs,
+      PRIMARY_MODEL
+    );
+  } catch (err) {
+    if (!isTransientError(err)) {
       throw err;
     }
+    // Failover to fast free-tier flash-lite model when primary is busy (503/429) or slow
+    return await withTimeout(
+      ai.models.generateContent({
+        model: FAST_FALLBACK_MODEL,
+        contents: params.contents as never,
+        config: {
+          ...baseConfig,
+          thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+        } as never,
+      }),
+      25000,
+      FAST_FALLBACK_MODEL
+    );
   }
 }
 
@@ -78,13 +150,23 @@ function handleApiError(res: ApiResponse, err: unknown) {
   console.error('Gemini API error:', err);
   if (isRateLimitError(err)) {
     return res.status(429).json({
-      error: 'Rate limit hit—please retry shortly.',
+      error: 'Rate limit hit—please wait a few seconds and try again.',
       retryAfterSeconds: 3,
       code: 429,
     });
   }
-  const message = err instanceof Error ? err.message : 'Unexpected server error';
-  return res.status(502).json({ error: message });
+  const readable = extractReadableErrorMessage(err);
+  if (/API_KEY_INVALID|API key not valid|PERMISSION_DENIED/i.test(readable)) {
+    return res.status(401).json({
+      error: 'Invalid Gemini API key. Check your key in the top-right "API Key" button.',
+    });
+  }
+  if (/high demand|UNAVAILABLE|503/i.test(readable)) {
+    return res.status(503).json({
+      error: 'AI servers are temporarily busy. Please try again in a few seconds.',
+    });
+  }
+  return res.status(502).json({ error: readable });
 }
 
 function parseJsonBody<T>(req: ApiRequest): T {
@@ -109,6 +191,78 @@ function requirePost(req: ApiRequest, res: ApiResponse): boolean {
     return false;
   }
   return true;
+}
+
+const VALID_STYLES = new Set(['Hands-On', 'Visual', 'Analogy', 'Exam Drill']);
+
+function normalizeStep(raw: Record<string, unknown>, fallbackId: string) {
+  const rawCheck = (raw.check && typeof raw.check === 'object' ? raw.check : {}) as Record<string, unknown>;
+  const rawOptions = Array.isArray(rawCheck.options)
+    ? rawCheck.options.map((o) => String(o ?? '').trim()).filter(Boolean)
+    : [];
+  while (rawOptions.length < 4) {
+    rawOptions.push(`Option ${rawOptions.length + 1}`);
+  }
+  const options = rawOptions.slice(0, 4);
+  const parsedIdx = Number(rawCheck.correctIndex);
+  const correctIndex =
+    Number.isInteger(parsedIdx) && parsedIdx >= 0 && parsedIdx < options.length ? parsedIdx : 0;
+
+  const rawStyle = String(raw.style ?? 'Visual');
+  const style = VALID_STYLES.has(rawStyle) ? rawStyle : 'Visual';
+
+  return {
+    id: String(raw.id || fallbackId).trim() || fallbackId,
+    kisiKisiTarget: String(raw.kisiKisiTarget || 'Core concept').trim(),
+    sourceNoteSnippet: String(raw.sourceNoteSnippet || '').trim(),
+    isExternalKnowledge: Boolean(raw.isExternalKnowledge),
+    style,
+    headline: String(raw.headline || 'Study Step').trim(),
+    visualOverview: String(raw.visualOverview || '').trim(),
+    body: String(raw.body || '').trim(),
+    praktekAction: String(raw.praktekAction || '').trim(),
+    check: {
+      question: String(rawCheck.question || 'Check your understanding of this concept.').trim(),
+      options,
+      correctIndex,
+      trapExplanation: String(rawCheck.trapExplanation || 'Review the visual overview above.').trim(),
+    },
+  };
+}
+
+function normalizeDeck(raw: Record<string, unknown>, fallbackSubject: string) {
+  const rawRounds = Array.isArray(raw.rounds) ? raw.rounds : [];
+  const usedIds = new Set<string>();
+
+  const rounds = rawRounds
+    .map((r, rIdx) => {
+      const roundObj = (r && typeof r === 'object' ? r : {}) as Record<string, unknown>;
+      const rawSteps = Array.isArray(roundObj.steps) ? roundObj.steps : [];
+      const steps = rawSteps.map((s, sIdx) => {
+        const stepObj = (s && typeof s === 'object' ? s : {}) as Record<string, unknown>;
+        const baseId = `r${rIdx + 1}-s${sIdx + 1}`;
+        const normalized = normalizeStep(stepObj, baseId);
+        let uniqueId = normalized.id;
+        if (usedIds.has(uniqueId)) {
+          uniqueId = `${baseId}-${usedIds.size + 1}`;
+        }
+        usedIds.add(uniqueId);
+        return { ...normalized, id: uniqueId };
+      });
+      return {
+        roundNumber: rIdx + 1,
+        roundTitle: String(roundObj.roundTitle || `Round ${rIdx + 1}`).trim(),
+        steps,
+      };
+    })
+    .filter((r) => r.steps.length > 0);
+
+  return {
+    deckTitle: String(raw.deckTitle || 'Study Session').trim(),
+    subjectCategory: String(raw.subjectCategory || fallbackSubject || 'General').trim(),
+    detectedLanguage: String(raw.detectedLanguage || 'English').trim(),
+    rounds,
+  };
 }
 
 const deckSchema = {
@@ -227,6 +381,11 @@ export async function handleMediaExtract(req: ApiRequest, res: ApiResponse) {
     if (!mimeType || !base64Data) {
       return res.status(400).json({ error: 'Missing uploaded file data.' });
     }
+    if (base64Data.length > 5_800_000) {
+      return res.status(413).json({
+        error: 'Uploaded file is too large. Please use an image or PDF under 3 MB.',
+      });
+    }
 
     const ai = createAiClient(req);
     const prompt =
@@ -234,25 +393,19 @@ export async function handleMediaExtract(req: ApiRequest, res: ApiResponse) {
         ? 'Extract all exam blueprint / syllabus / kisi-kisi items from this document or image as a clean numbered or bulleted list. Preserve the exact original language and technical terms. Output only the extracted text.'
         : 'Extract all study notes, formulas, definitions, and key points from this image or PDF cleanly. Remove page numbers, headers, and slide footers. Preserve the exact original language and technical terms. Output only the cleaned notes text.';
 
-    const response = await callWithBackoff(() =>
-      ai.models.generateContent({
-        model: MODEL_NAME,
-        contents: {
-          parts: [
-            {
-              inlineData: {
-                mimeType,
-                data: base64Data,
-              },
+    const response = await generateWithFallback(ai, {
+      contents: {
+        parts: [
+          {
+            inlineData: {
+              mimeType,
+              data: base64Data,
             },
-            { text: prompt },
-          ],
-        },
-        config: {
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-        },
-      })
-    );
+          },
+          { text: prompt },
+        ],
+      },
+    });
 
     return res.status(200).json({ text: (response.text ?? '').trim() });
   } catch (err) {
@@ -285,22 +438,25 @@ export async function handleDeckGenerate(req: ApiRequest, res: ApiResponse) {
       return res.status(400).json({ error: 'Please provide a topic, kisi-kisi, or study notes.' });
     }
 
+    const safeKisi = (kisiKisi || '').trim().slice(0, 4000);
+    const safeMateri = (materi || '').trim().slice(0, 14000);
+
     const pacingInstruction =
       pacingMode === 'sprint'
-        ? 'SPRINT MODE (10-15 min ADHD/Focus): Strictly 1 single idea per card. Keep `body` <= 45 words. Crisp, punchy, zero fluff. Create 1-2 rounds of 3-4 steps each.'
+        ? 'SPRINT MODE (10-15 min ADHD/Focus): Strictly 1 single idea per card. Keep `body` <= 45 words. Crisp, punchy, zero fluff. Create 2 rounds of 2-3 steps each (4-5 steps total).'
         : pacingMode === 'deep'
-          ? 'DEEP DIVE MODE (45+ min): Include full derivations, boundary/edge cases, formulas, and classic exam traps in `body` (90-140 words). Create 2-3 rounds of 4-5 steps each.'
-          : 'BALANCED MODE (25 min): Core concept, bolded **key terms** and formulas, clear intuition (55-85 words). Create 2 rounds of 4 steps each.';
+          ? 'DEEP DIVE MODE (45+ min): Include derivations, edge cases, formulas, and exam traps in `body` (80-120 words). Create 2 rounds of 4 steps each (8 steps total).'
+          : 'BALANCED MODE (25 min): Core concept, bolded **key terms** and formulas, clear intuition (50-80 words). Create 2 rounds of 3 steps each (6 steps total).';
 
-    const systemInstruction = `You are studium.ai, an adaptive syllabus-anchored curriculum architect for middle school, high school, and university students across all subjects (IPA, IPS, Bahasa, Matematika, Computer Science, Humanities, etc.).
+    const systemInstruction = `You are studium.ai, an adaptive syllabus-anchored curriculum architect for middle school, high school, and university students across all subjects (IPA, IPS, Bahasa, Matematika, Computer Science, Law, Humanities, etc.).
 RULES:
 1. LANGUAGE MATCH: Detect the primary language of the user's Topic / Kisi-Kisi / Materi (Bahasa Indonesia, English, or mixed Indonesian + English technical terms) and write the ENTIRE deck in that exact language.
 2. SPEED & CONCISENESS: Be concise and direct so the deck builds fast. Keep strings crisp.
-3. ROUND GROUPING: Group steps into 2 Rounds of 3 to 4 steps each (3 rounds only for Deep Dive).
+3. ROUND GROUPING: Follow the exact round/step count in the pacing instruction.
 4. MATH FORMATTING: Wrap mathematical equations and expressions in $...$ (inline) or $$...$$ (block) LaTeX notation so they render cleanly.
 5. VISUAL OVERVIEW (Gambaran Materi): Every step MUST include a crisp text/ASCII comparison grid, flow diagram, or structured equation layout inside \`visualOverview\`.
 6. SOURCE GROUNDING: If \`materi\` is provided, quote a brief matching excerpt in \`sourceNoteSnippet\` and set \`isExternalKnowledge: false\`. Otherwise set \`sourceNoteSnippet\` to a short curriculum note and \`isExternalKnowledge: true\`.
-7. STYLE & CHECKS: Tailor \`body\` and \`praktekAction\` to ${preferredStyle || 'Visual'} ("${learningStyleInput || ''}"). Every \`check\` must have 4 options, \`correctIndex\` (0-3), and a brief \`trapExplanation\`.
+7. STYLE & CHECKS: Tailor \`body\` and \`praktekAction\` to ${preferredStyle || 'Visual'} ("${learningStyleInput || ''}"). Every \`check\` must have 4 distinct options, \`correctIndex\` (0-3), and a brief \`trapExplanation\`.
 8. ${pacingInstruction}
 9. \`style\` field MUST be one of: "Hands-On", "Visual", "Analogy", "Exam Drill".`;
 
@@ -310,28 +466,26 @@ Preferred Style: ${preferredStyle || 'Visual'} (User note: "${learningStyleInput
 Pacing Mode: ${pacingMode || 'balanced'}
 
 Kisi-Kisi / Learning Outcomes:
-${kisiKisi?.trim() ? kisiKisi.trim() : '(None provided — infer key syllabus learning outcomes from the subtopic.)'}
+${safeKisi || '(None provided — infer key syllabus learning outcomes from the subtopic.)'}
 
 Materi / Student Notes:
-${materi?.trim() ? materi.trim() : '(None provided — generate accurate foundational material directly from the subtopic and kisi-kisi, marking isExternalKnowledge: true.)'}`;
+${safeMateri || '(None provided — generate accurate foundational material directly from the subtopic and kisi-kisi, marking isExternalKnowledge: true.)'}`;
 
     const ai = createAiClient(req);
-    const response = await callWithBackoff(() =>
-      ai.models.generateContent({
-        model: MODEL_NAME,
-        contents: userPrompt,
-        config: {
-          systemInstruction,
-          responseMimeType: 'application/json',
-          responseSchema: deckSchema,
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-        },
-      })
-    );
+    const response = await generateWithFallback(ai, {
+      contents: userPrompt,
+      systemInstruction,
+      responseMimeType: 'application/json',
+      responseSchema: deckSchema,
+    });
 
     const rawJson = (response.text ?? '').trim();
-    const parsed = JSON.parse(rawJson);
-    return res.status(200).json({ deck: parsed });
+    const parsed = JSON.parse(rawJson) as Record<string, unknown>;
+    const normalizedDeck = normalizeDeck(parsed, subjectCategory || 'General');
+    if (normalizedDeck.rounds.length === 0) {
+      return res.status(502).json({ error: 'Generated deck was empty. Please try again.' });
+    }
+    return res.status(200).json({ deck: normalizedDeck });
   } catch (err) {
     return handleApiError(res, err);
   }
@@ -356,7 +510,7 @@ export async function handleStepImage(req: ApiRequest, res: ApiResponse) {
 Subject: ${subjectCategory || 'General'}
 Headline: ${headline || ''}
 Learning Target: ${kisiKisiTarget || ''}
-Mental Model: ${visualOverview || ''}
+Mental Model: ${(visualOverview || '').slice(0, 800)}
 
 Design requirements:
 - Return ONLY raw valid <svg ...>...</svg> markup with NO markdown fences and NO explanation text.
@@ -364,15 +518,9 @@ Design requirements:
 - Draw real geometric diagrams, labeled arrows, axes/curves (for math/physics/econ), or structured cells/components (for biology/chemistry/cs) with clear readable font-family="sans-serif" labels.
 - No <script>, no external URLs, no event attributes.`;
 
-    const response = await callWithBackoff(() =>
-      ai.models.generateContent({
-        model: MODEL_NAME,
-        contents: prompt,
-        config: {
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-        },
-      })
-    );
+    const response = await generateWithFallback(ai, {
+      contents: prompt,
+    });
 
     let svg = (response.text ?? '').trim();
     const svgStart = svg.indexOf('<svg');
@@ -410,28 +558,28 @@ export async function handleStepTransform(req: ApiRequest, res: ApiResponse) {
     const ai = createAiClient(req);
 
     if (action === 'split') {
-      const response = await callWithBackoff(() =>
-        ai.models.generateContent({
-          model: MODEL_NAME,
-          contents: `Split this single study step into 2 to 3 smaller micro-steps that progressively cover the same concept and kisi-kisi target. Keep the exact language (${detectedLanguage || 'match input'}). Preserve sourceNoteSnippet and isExternalKnowledge. Each micro-step must have its own visualOverview, body (<= 45 words), praktekAction, and 4-option check.\n\nStep JSON:\n${JSON.stringify(step)}`,
-          config: {
-            responseMimeType: 'application/json',
-            responseSchema: {
-              type: Type.OBJECT,
-              properties: {
-                steps: {
-                  type: Type.ARRAY,
-                  items: stepSchema,
-                },
-              },
-              required: ['steps'],
+      const response = await generateWithFallback(ai, {
+        contents: `Split this single study step into 2 to 3 smaller micro-steps that progressively cover the same concept and kisi-kisi target. Keep the exact language (${detectedLanguage || 'match input'}). Preserve sourceNoteSnippet and isExternalKnowledge. Each micro-step must have its own visualOverview, body (<= 45 words), praktekAction, and 4-option check.\n\nStep JSON:\n${JSON.stringify(step)}`,
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            steps: {
+              type: Type.ARRAY,
+              items: stepSchema,
             },
-            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
           },
-        })
+          required: ['steps'],
+        },
+      });
+      const parsed = JSON.parse((response.text ?? '{"steps":[]}').trim()) as {
+        steps?: Array<Record<string, unknown>>;
+      };
+      const baseId = String(step.id || 'step');
+      const steps = (parsed.steps ?? []).map((s, idx) =>
+        normalizeStep(s, `${baseId}-split-${idx + 1}`)
       );
-      const parsed = JSON.parse((response.text ?? '{"steps":[]}').trim());
-      return res.status(200).json({ steps: parsed.steps });
+      return res.status(200).json({ steps });
     }
 
     const instruction =
@@ -439,20 +587,14 @@ export async function handleStepTransform(req: ApiRequest, res: ApiResponse) {
         ? `Rewrite this study step's \`body\` into exactly 2 crisp, high-signal bullet points (using "• " prefix) and tighten \`visualOverview\`. Keep the exact language (${detectedLanguage || 'match input'}) and preserve the check and source fields.`
         : `Rewrite this study step into the "${targetStyle || 'Analogy'}" learning style ("Hands-On", "Visual", "Analogy", or "Exam Drill"). Update \`style\`, \`headline\`, \`visualOverview\`, \`body\`, and \`praktekAction\` to genuinely teach the same \`kisiKisiTarget\` in that style. Keep the exact language (${detectedLanguage || 'match input'}) and preserve the check and source fields.`;
 
-    const response = await callWithBackoff(() =>
-      ai.models.generateContent({
-        model: MODEL_NAME,
-        contents: `${instruction}\n\nStep JSON:\n${JSON.stringify(step)}`,
-        config: {
-          responseMimeType: 'application/json',
-          responseSchema: stepSchema,
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-        },
-      })
-    );
+    const response = await generateWithFallback(ai, {
+      contents: `${instruction}\n\nStep JSON:\n${JSON.stringify(step)}`,
+      responseMimeType: 'application/json',
+      responseSchema: stepSchema,
+    });
 
-    const parsed = JSON.parse((response.text ?? '{}').trim());
-    return res.status(200).json({ step: parsed });
+    const parsed = JSON.parse((response.text ?? '{}').trim()) as Record<string, unknown>;
+    return res.status(200).json({ step: normalizeStep(parsed, String(step.id || 'step')) });
   } catch (err) {
     return handleApiError(res, err);
   }
@@ -509,16 +651,10 @@ Rules:
 
     const prompt = `${conversationContext ? `Recent conversation:\n${conversationContext}\n\n` : ''}${trigger ? `[Quick Trigger: ${trigger}] ` : ''}${userMessage}`;
 
-    const response = await callWithBackoff(() =>
-      ai.models.generateContent({
-        model: MODEL_NAME,
-        contents: prompt,
-        config: {
-          systemInstruction,
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-        },
-      })
-    );
+    const response = await generateWithFallback(ai, {
+      contents: prompt,
+      systemInstruction,
+    });
 
     return res.status(200).json({ reply: (response.text ?? '').trim() });
   } catch (err) {

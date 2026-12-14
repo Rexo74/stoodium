@@ -138,11 +138,18 @@ export default function App() {
     setTheme((prev) => (prev === 'dark' ? 'paper' : 'dark'));
   };
 
-  const handleUpdateSession = (updated: StudySession) => {
-    setActiveSession(updated);
-    setResumeCandidate(updated);
-    saveSession(updated);
-    setHistorySummaries(getSessionHistorySummaries());
+  const handleUpdateSession = (
+    updater: StudySession | ((prev: StudySession) => StudySession)
+  ) => {
+    setActiveSession((prev) => {
+      const next =
+        typeof updater === 'function' ? (prev ? updater(prev) : null) : updater;
+      if (!next) return prev;
+      setResumeCandidate(next);
+      saveSession(next);
+      setHistorySummaries(getSessionHistorySummaries());
+      return next;
+    });
   };
 
   const handleLaunchSampleDeck = (deck: Deck) => {
@@ -355,11 +362,11 @@ export default function App() {
             onClose={() => setScratchpadOpen(false)}
             scratchpad={activeSession.scratchpad}
             onChangeScratchpad={(val) =>
-              handleUpdateSession({
-                ...activeSession,
+              handleUpdateSession((prev) => ({
+                ...prev,
                 scratchpad: val,
                 updatedAt: Date.now(),
-              })
+              }))
             }
           />
 
@@ -373,12 +380,12 @@ export default function App() {
             outcomes={activeSession.outcomes}
             completedStepIds={activeSession.completedStepIds}
             onJump={(rIdx, sIdx) =>
-              handleUpdateSession({
-                ...activeSession,
+              handleUpdateSession((prev) => ({
+                ...prev,
                 currentRoundIndex: rIdx,
                 currentStepIndex: sIdx,
                 updatedAt: Date.now(),
-              })
+              }))
             }
           />
 

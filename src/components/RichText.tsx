@@ -11,7 +11,7 @@ interface RichTextProps {
  * using KaTeX without injecting arbitrary prose HTML.
  */
 export const RichText: React.FC<RichTextProps> = ({ text, className = '' }) => {
-  const lines = text.split('\n');
+  const lines = (text || '').split('\n');
 
   const renderMath = (latex: string, displayMode: boolean, key: number) => {
     try {
@@ -40,7 +40,7 @@ export const RichText: React.FC<RichTextProps> = ({ text, className = '' }) => {
   };
 
   const renderInline = (line: string, lineKey: number) => {
-    const parts = line.split(/(\$\$[^$]+\$\$|\*\*[^*]+\*\*|`[^`]+`|\$[^$\n]+\$)/g);
+    const parts = line.split(/(\$\$[^$]+\$\$|\*\*[^*]+\*\*|`[^`]+`|\$(?!\s|\d[\d.,]*(?:\s|$))[^$\n]+?(?<!\s)\$)/g);
     return (
       <React.Fragment key={lineKey}>
         {parts.map((part, idx) => {

@@ -20,6 +20,78 @@ interface Screen3TopicMateriProps {
   onStatusNotice: StatusCallback;
 }
 
+const MAX_PDF_BYTES = 3 * 1024 * 1024;
+const MAX_RAW_IMAGE_BYTES = 3.2 * 1024 * 1024;
+
+function inferMimeType(file: File): string {
+  if (file.type) return file.type;
+  const name = file.name.toLowerCase();
+  if (name.endsWith('.pdf')) return 'application/pdf';
+  if (name.endsWith('.png')) return 'image/png';
+  if (name.endsWith('.webp')) return 'image/webp';
+  if (name.endsWith('.heic') || name.endsWith('.heif')) return 'image/heic';
+  if (name.endsWith('.txt') || name.endsWith('.md')) return 'text/plain';
+  return 'image/jpeg';
+}
+
+function readFileAsBase64(file: Blob): Promise<string> {
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = String(reader.result || '');
+      const commaIndex = result.indexOf(',');
+      resolve(commaIndex >= 0 ? result.slice(commaIndex + 1) : result);
+    };
+    reader.onerror = () => reject(new Error('Failed to read selected file.'));
+    reader.readAsDataURL(file);
+  });
+}
+
+async function compressImageForUpload(
+  file: File
+): Promise<{ mimeType: string; base64Data: string }> {
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('Could not decode image.'));
+      el.src = objectUrl;
+    });
+
+    const maxDim = 1600;
+    let { width, height } = img;
+    if (width > maxDim || height > maxDim) {
+      const scale = maxDim / Math.max(width, height);
+      width = Math.max(1, Math.round(width * scale));
+      height = Math.max(1, Math.round(height * scale));
+    }
+
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      throw new Error('Canvas unavailable.');
+    }
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(0, 0, width, height);
+    ctx.drawImage(img, 0, 0, width, height);
+
+    const blob = await new Promise<Blob | null>((resolve) =>
+      canvas.toBlob(resolve, 'image/jpeg', 0.82)
+    );
+    if (!blob) {
+      throw new Error('Image compression failed.');
+    }
+
+    const base64Data = await readFileAsBase64(blob);
+    return { mimeType: 'image/jpeg', base64Data };
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
 export const Screen3TopicMateri: React.FC<Screen3TopicMateriProps> = ({
   subjectCategory,
   subtopic,
@@ -47,26 +119,73 @@ export const Screen3TopicMateri: React.FC<Screen3TopicMateriProps> = ({
     if (!file) return;
     setLocalError(null);
     setExtractingField(targetField);
+
     try {
-      const base64Data = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => {
-          const result = String(reader.result || '');
-          const commaIndex = result.indexOf(',');
-          resolve(commaIndex >= 0 ? result.slice(commaIndex + 1) : result);
-        };
-        reader.onerror = () => reject(new Error('Failed to read selected file.'));
-        reader.readAsDataURL(file);
-      });
+      const mime = inferMimeType(file);
+      const lowerName = file.name.toLowerCase();
+
+      // Instant client-side read for plain text / markdown notes
+      if (
+        mime.startsWith('text/') ||
+        lowerName.endsWith('.txt') ||
+        lowerName.endsWith('.md')
+      ) {
+        const text = (await file.text()).trim();
+        if (!text) {
+          throw new Error('The selected text file is empty.');
+        }
+        if (targetField === 'kisi-kisi') {
+          onChangeKisiKisi(kisiKisi ? `${kisiKisi}\n${text}` : text);
+        } else {
+          onChangeMateri(materi ? `${materi}\n\n${text}` : text);
+        }
+        return;
+      }
+
+      let uploadMime = mime;
+      let base64Data = '';
+
+      const isPdf = mime === 'application/pdf' || lowerName.endsWith('.pdf');
+      const isImage =
+        mime.startsWith('image/') ||
+        /\.(png|jpe?g|webp|gif|heic|heif)$/i.test(lowerName);
+
+      if (isPdf) {
+        if (file.size > MAX_PDF_BYTES) {
+          throw new Error(
+            'PDF is over 3 MB. Please upload a smaller PDF (under 3 MB) or screenshots of the key pages.'
+          );
+        }
+        base64Data = await readFileAsBase64(file);
+      } else if (isImage) {
+        try {
+          const compressed = await compressImageForUpload(file);
+          uploadMime = compressed.mimeType;
+          base64Data = compressed.base64Data;
+        } catch {
+          if (file.size > MAX_RAW_IMAGE_BYTES) {
+            throw new Error(
+              'Image could not be compressed and exceeds 3 MB. Please try a JPG/PNG screenshot.'
+            );
+          }
+          base64Data = await readFileAsBase64(file);
+        }
+      } else {
+        throw new Error('Unsupported file type. Upload an image (JPG, PNG, HEIC), PDF, or TXT/MD file.');
+      }
 
       const extracted = await extractMediaText(
         {
-          mimeType: file.type || 'image/png',
+          mimeType: uploadMime,
           base64Data,
           targetField,
         },
         onStatusNotice
       );
+
+      if (!extracted.trim()) {
+        throw new Error('No readable text was found in that file.');
+      }
 
       if (targetField === 'kisi-kisi') {
         onChangeKisiKisi(kisiKisi ? `${kisiKisi}\n${extracted}` : extracted);
@@ -90,6 +209,19 @@ export const Screen3TopicMateri: React.FC<Screen3TopicMateriProps> = ({
   };
 
   const combinedError = errorMessage || localError;
+
+  const subtopicExample =
+    subjectCategory === 'IPA'
+      ? 'Biologi: Sel & Virus'
+      : subjectCategory === 'IPS'
+        ? 'Microeconomics: Supply & Demand'
+        : subjectCategory === 'Matematika'
+          ? 'Persamaan Kuadrat & Grafik'
+          : subjectCategory === 'Coding / CS'
+            ? 'Python Loops & Functions'
+            : subjectCategory === 'Bahasa'
+              ? 'Teks Argumentasi & Kalimat Efektif'
+              : `${subjectCategory}: Core Concepts`;
 
   return (
     <main className="min-h-[calc(100vh-3.5rem)] px-4 sm:px-8 py-8 max-w-4xl mx-auto">
@@ -117,7 +249,7 @@ export const Screen3TopicMateri: React.FC<Screen3TopicMateriProps> = ({
               type="text"
               value={subtopic}
               onChange={(e) => onChangeSubtopic(e.target.value)}
-              placeholder={`Example: ${subjectCategory === 'IPA' ? 'Biologi: Sel & Virus' : subjectCategory === 'IPS' ? 'Microeconomics: Supply & Demand' : 'Teks Argumentasi & Kalimat Efektif'}`}
+              placeholder={`Example: ${subtopicExample}`}
               className="w-full bg-transparent text-base font-medium text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
             />
           </div>
@@ -135,11 +267,14 @@ export const Screen3TopicMateri: React.FC<Screen3TopicMateriProps> = ({
                 <input
                   ref={kisiFileRef}
                   type="file"
-                  accept="image/*,application/pdf"
-                  className="hidden"
+                  accept="image/*,.heic,.heif,application/pdf,.txt,.md"
+                  tabIndex={-1}
+                  aria-hidden="true"
+                  className="sr-only"
                   onChange={(e) => {
-                    handleFileUpload(e.target.files?.[0], 'kisi-kisi');
+                    const selected = e.target.files?.[0];
                     e.target.value = '';
+                    void handleFileUpload(selected, 'kisi-kisi');
                   }}
                 />
                 <button
@@ -153,7 +288,9 @@ export const Screen3TopicMateri: React.FC<Screen3TopicMateriProps> = ({
                   ) : (
                     <FileUp className="w-3.5 h-3.5" aria-hidden="true" />
                   )}
-                  <span>Upload Image / PDF</span>
+                  <span>
+                    {extractingField === 'kisi-kisi' ? 'Reading File...' : 'Upload Image / PDF'}
+                  </span>
                 </button>
               </div>
             </div>
@@ -191,11 +328,14 @@ export const Screen3TopicMateri: React.FC<Screen3TopicMateriProps> = ({
                 <input
                   ref={materiFileRef}
                   type="file"
-                  accept="image/*,application/pdf"
-                  className="hidden"
+                  accept="image/*,.heic,.heif,application/pdf,.txt,.md"
+                  tabIndex={-1}
+                  aria-hidden="true"
+                  className="sr-only"
                   onChange={(e) => {
-                    handleFileUpload(e.target.files?.[0], 'materi');
+                    const selected = e.target.files?.[0];
                     e.target.value = '';
+                    void handleFileUpload(selected, 'materi');
                   }}
                 />
                 <button
@@ -209,7 +349,9 @@ export const Screen3TopicMateri: React.FC<Screen3TopicMateriProps> = ({
                   ) : (
                     <FileUp className="w-3.5 h-3.5" aria-hidden="true" />
                   )}
-                  <span>Upload Image / PDF</span>
+                  <span>
+                    {extractingField === 'materi' ? 'Reading File...' : 'Upload Image / PDF'}
+                  </span>
                 </button>
               </div>
             </div>

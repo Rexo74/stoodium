@@ -122,7 +122,7 @@ export const CheatSheetModal: React.FC<CheatSheetModalProps> = ({
 
                       <div className="pt-2 border-t border-[var(--border-hairline)] text-xs text-[var(--text-muted)]">
                         <span className="font-semibold text-[var(--text-primary)]">Key Check: </span>
-                        {step.check.options[step.check.correctIndex]}
+                        {step.check.options[step.check.correctIndex] || step.check.options[0] || ''}
                       </div>
                     </article>
                   );

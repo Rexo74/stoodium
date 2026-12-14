@@ -44,7 +44,9 @@ import { RichText } from './RichText';
 interface Screen4WorkspaceProps {
   session: StudySession;
   historySummaries: SessionHistorySummary[];
-  onUpdateSession: (updated: StudySession) => void;
+  onUpdateSession: (
+    updated: StudySession | ((prev: StudySession) => StudySession)
+  ) => void;
   onSelectHistorySession: (sessionId: string) => void;
   onFinishSession: () => void;
   onStatusNotice: StatusCallback;
@@ -136,51 +138,59 @@ export const Screen4Workspace: React.FC<Screen4WorkspaceProps> = ({
   const stepTutorMessages: TutorMessage[] = session.tutorHistory[currentStep.id] ?? [];
 
   const handleSelectOption = (optionIdx: number) => {
+    if (isStepPassed) return;
+
     const isCorrect = optionIdx === currentStep.check.correctIndex;
-    const prevAttempts = outcome.attempts;
-    const nextAttempts = prevAttempts + 1;
+    const stepId = currentStep.id;
+    const chosenText = currentStep.check.options[optionIdx];
 
-    let nextStatus = outcome.status;
-    if (isCorrect) {
-      nextStatus = prevAttempts === 0 ? 'passed_first_try' : 'needed_retry';
-    } else if (nextStatus === 'unattempted') {
-      nextStatus = 'unattempted';
-    }
+    onUpdateSession((prev) => {
+      const prevOutcome = prev.outcomes[stepId] ?? {
+        status: 'unattempted',
+        attempts: 0,
+        selectedOptionIndex: null,
+        latestWrongAnswer: null,
+      };
+      const prevAttempts = prevOutcome.attempts;
+      const nextAttempts = prevAttempts + 1;
 
-    const updatedOutcomes = {
-      ...outcomes,
-      [currentStep.id]: {
-        status: isCorrect ? nextStatus : outcome.status,
-        attempts: nextAttempts,
-        selectedOptionIndex: optionIdx,
-        latestWrongAnswer: isCorrect
-          ? outcome.latestWrongAnswer
-          : currentStep.check.options[optionIdx],
-      },
-    };
+      const nextStatus = isCorrect
+        ? prevAttempts === 0
+          ? 'passed_first_try'
+          : 'needed_retry'
+        : prevOutcome.status;
 
-    const updatedCompleted =
-      isCorrect && !completedStepIds.includes(currentStep.id)
-        ? [...completedStepIds, currentStep.id]
-        : completedStepIds;
+      const updatedCompleted =
+        isCorrect && !prev.completedStepIds.includes(stepId)
+          ? [...prev.completedStepIds, stepId]
+          : prev.completedStepIds;
 
-    onUpdateSession({
-      ...session,
-      outcomes: updatedOutcomes,
-      completedStepIds: updatedCompleted,
-      updatedAt: Date.now(),
+      return {
+        ...prev,
+        outcomes: {
+          ...prev.outcomes,
+          [stepId]: {
+            status: nextStatus,
+            attempts: nextAttempts,
+            selectedOptionIndex: optionIdx,
+            latestWrongAnswer: isCorrect ? prevOutcome.latestWrongAnswer : chosenText,
+          },
+        },
+        completedStepIds: updatedCompleted,
+        updatedAt: Date.now(),
+      };
     });
   };
 
   const handleNext = () => {
     if (!isStepPassed) return;
     if (nextTarget) {
-      onUpdateSession({
-        ...session,
+      onUpdateSession((prev) => ({
+        ...prev,
         currentRoundIndex: nextTarget.roundIndex,
         currentStepIndex: nextTarget.stepIndex,
         updatedAt: Date.now(),
-      });
+      }));
     } else {
       onFinishSession();
     }
@@ -188,39 +198,57 @@ export const Screen4Workspace: React.FC<Screen4WorkspaceProps> = ({
 
   const handlePrev = () => {
     if (!prevTarget) return;
-    onUpdateSession({
-      ...session,
+    onUpdateSession((prev) => ({
+      ...prev,
       currentRoundIndex: prevTarget.roundIndex,
       currentStepIndex: prevTarget.stepIndex,
       updatedAt: Date.now(),
-    });
+    }));
   };
 
   const handleJump = (rIdx: number, sIdx: number) => {
-    onUpdateSession({
-      ...session,
+    onUpdateSession((prev) => ({
+      ...prev,
       currentRoundIndex: rIdx,
       currentStepIndex: sIdx,
       updatedAt: Date.now(),
-    });
+    }));
     setMobileHistoryOpen(false);
   };
 
   const replaceCurrentStep = (newSteps: StudyStep[]) => {
-    const newRounds = deck.rounds.map((r, rIdx) => {
-      if (rIdx !== currentRoundIndex) return r;
-      const before = r.steps.slice(0, currentStepIndex);
-      const after = r.steps.slice(currentStepIndex + 1);
-      return {
-        ...r,
-        steps: [...before, ...newSteps, ...after],
-      };
-    });
+    const targetRoundIdx = currentRoundIndex;
+    const targetStepIdx = currentStepIndex;
+    const replacedId = currentStep.id;
+    const keptIds = new Set(newSteps.map((s) => s.id));
 
-    onUpdateSession({
-      ...session,
-      deck: { ...deck, rounds: newRounds },
-      updatedAt: Date.now(),
+    onUpdateSession((prev) => {
+      const newRounds = prev.deck.rounds.map((r, rIdx) => {
+        if (rIdx !== targetRoundIdx) return r;
+        const before = r.steps.slice(0, targetStepIdx);
+        const after = r.steps.slice(targetStepIdx + 1);
+        return {
+          ...r,
+          steps: [...before, ...newSteps, ...after],
+        };
+      });
+
+      const completedStepIds = keptIds.has(replacedId)
+        ? prev.completedStepIds
+        : prev.completedStepIds.filter((id) => id !== replacedId);
+
+      const outcomes = { ...prev.outcomes };
+      if (!keptIds.has(replacedId)) {
+        delete outcomes[replacedId];
+      }
+
+      return {
+        ...prev,
+        deck: { ...prev.deck, rounds: newRounds },
+        completedStepIds,
+        outcomes,
+        updatedAt: Date.now(),
+      };
     });
   };
 
@@ -394,6 +422,7 @@ export const Screen4Workspace: React.FC<Screen4WorkspaceProps> = ({
     if (!userMessage.trim()) return;
     setTutorError(null);
 
+    const stepId = currentStep.id;
     const userMsg: TutorMessage = {
       id: `u-${Date.now()}`,
       role: 'user',
@@ -402,14 +431,14 @@ export const Screen4Workspace: React.FC<Screen4WorkspaceProps> = ({
     };
     const nextHistory = [...stepTutorMessages, userMsg];
 
-    onUpdateSession({
-      ...session,
+    onUpdateSession((prev) => ({
+      ...prev,
       tutorHistory: {
-        ...session.tutorHistory,
-        [currentStep.id]: nextHistory,
+        ...prev.tutorHistory,
+        [stepId]: [...(prev.tutorHistory[stepId] ?? []), userMsg],
       },
       updatedAt: Date.now(),
-    });
+    }));
 
     // Offline instant hints for Sample Decks when using Quick Triggers
     if (deck.isSampleDeck && trigger && currentStep.offlineTutorHints && !expand) {
@@ -430,14 +459,14 @@ export const Screen4Workspace: React.FC<Screen4WorkspaceProps> = ({
           text: offlineReply,
           timestamp: Date.now(),
         };
-        onUpdateSession({
-          ...session,
+        onUpdateSession((prev) => ({
+          ...prev,
           tutorHistory: {
-            ...session.tutorHistory,
-            [currentStep.id]: [...nextHistory, aiMsg],
+            ...prev.tutorHistory,
+            [stepId]: [...(prev.tutorHistory[stepId] ?? []), aiMsg],
           },
           updatedAt: Date.now(),
-        });
+        }));
         return;
       }
     }
@@ -467,14 +496,14 @@ export const Screen4Workspace: React.FC<Screen4WorkspaceProps> = ({
         timestamp: Date.now(),
       };
 
-      onUpdateSession({
-        ...session,
+      onUpdateSession((prev) => ({
+        ...prev,
         tutorHistory: {
-          ...session.tutorHistory,
-          [currentStep.id]: [...nextHistory, aiMsg],
+          ...prev.tutorHistory,
+          [stepId]: [...(prev.tutorHistory[stepId] ?? []), aiMsg],
         },
         updatedAt: Date.now(),
-      });
+      }));
     } catch (err) {
       setTutorError(err instanceof Error ? err.message : 'Tutor request failed.');
     } finally {
@@ -930,7 +959,7 @@ export const Screen4Workspace: React.FC<Screen4WorkspaceProps> = ({
                 </div>
               )}
 
-              <pre className="p-3.5 font-mono text-xs leading-relaxed text-[var(--text-primary)] overflow-x-auto whitespace-pre-wrap sm:whitespace-pre">
+              <pre className="p-3.5 font-mono text-xs leading-relaxed text-[var(--text-primary)] overflow-x-auto whitespace-pre-wrap">
                 {currentStep.visualOverview}
               </pre>
             </div>
